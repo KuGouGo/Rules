@@ -13,11 +13,13 @@ from pathlib import Path
 from domain_rules import (
     GEOGRAPHIC_BASE_EXCLUDED_ATTRS,
     ParsedDomainRule,
+    capability_supports_domain_rule,
     compact_domain_rules,
     domain_rule_is_covered,
     domain_value_errors,
     normalize_domain_value,
     parse_classical_domain_file,
+    render_mihomo_domain_entry,
 )
 from domain_publish_policy import (
     GEO_CN,
@@ -25,7 +27,7 @@ from domain_publish_policy import (
     PublishPolicy,
     load_publish_policy,
 )
-from platform_capabilities import PlatformCapabilities, load_platform_capabilities
+from platform_capabilities import Capability, PlatformCapabilities, load_platform_capabilities
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -76,7 +78,6 @@ EGERN_KIND_MAP = PLATFORM_CAPABILITIES["egern"].domain.rule_mappings
 SINGBOX_KIND_MAP = PLATFORM_CAPABILITIES["sing-box"].domain.rule_mappings
 MIHOMO_KIND_MAP = PLATFORM_CAPABILITIES["mihomo"].domain.rule_mappings
 SURGE_KIND_SET = set(SURGE_KIND_MAP)
-MIHOMO_MRS_KIND_SET = set(MIHOMO_KIND_MAP)
 
 
 def env_int(name: str, default: int) -> int:
@@ -94,26 +95,22 @@ DEFAULT_SINGBOX_RULE_SET_VERSION = 4
 SINGBOX_RULE_SET_VERSION = env_int("SINGBOX_RULE_SET_VERSION", DEFAULT_SINGBOX_RULE_SET_VERSION)
 
 
-def count_rule_kinds(rules: list[Rule]) -> dict[str, int]:
-    counts = {kind: 0 for kind in SINGBOX_KIND_MAP}
+def count_unsupported_domain_rules(rules: list[Rule], capability: Capability) -> dict[str, int]:
+    skipped: dict[str, int] = {}
     for rule in rules:
-        counts[rule.kind] = counts.get(rule.kind, 0) + 1
-    return counts
+        if not capability_supports_domain_rule(capability, rule.kind, rule.value):
+            skipped[rule.kind] = skipped.get(rule.kind, 0) + 1
+    return skipped
 
 
 def print_platform_skip_summary(name: str, rules: list[Rule], platform: str | None = None) -> None:
-    counts = count_rule_kinds(rules)
     capabilities = (
         {platform: PLATFORM_CAPABILITIES[platform]}
         if platform is not None
         else PLATFORM_CAPABILITIES
     )
     for platform_name, capability in capabilities.items():
-        skipped = {
-            kind: count
-            for kind, count in counts.items()
-            if count and kind in capability.domain.unsupported_kinds
-        }
+        skipped = count_unsupported_domain_rules(rules, capability.domain)
         if skipped:
             details = ", ".join(f"{kind}={count}" for kind, count in sorted(skipped.items()))
             print(
@@ -129,10 +126,8 @@ def add_platform_skip_counts(
     rules: list[Rule],
     platforms: tuple[str, ...] | None = None,
 ) -> None:
-    counts = count_rule_kinds(rules)
     for platform_name in platforms or tuple(PLATFORM_CAPABILITIES):
-        unsupported = PLATFORM_CAPABILITIES[platform_name].domain.unsupported_kinds
-        skipped = {kind: count for kind, count in counts.items() if count and kind in unsupported}
+        skipped = count_unsupported_domain_rules(rules, PLATFORM_CAPABILITIES[platform_name].domain)
         if not skipped:
             continue
         affected.setdefault(platform_name, set()).add(name)
@@ -156,11 +151,7 @@ def print_platform_batch_skip_summary(
 
 
 def print_mihomo_mrs_skip_summary(input_file: Path, rules: list[Rule]) -> None:
-    skipped = {
-        kind: count
-        for kind, count in count_rule_kinds(rules).items()
-        if count and kind not in MIHOMO_MRS_KIND_SET
-    }
+    skipped = count_unsupported_domain_rules(rules, PLATFORM_CAPABILITIES["mihomo"].domain)
     if skipped:
         details = ", ".join(f"{kind}={count}" for kind, count in sorted(skipped.items()))
         skipped_total = sum(skipped.values())
@@ -616,20 +607,12 @@ def build_mihomo_lines(input_file: Path, rules: list[Rule], print_summary: bool 
     if print_summary:
         print_mihomo_mrs_skip_summary(input_file, rules)
 
+    unsupported_kinds = PLATFORM_CAPABILITIES["mihomo"].domain.unsupported_kinds
     for rule in rules:
-        implementation = MIHOMO_KIND_MAP.get(rule.kind)
-        if implementation is None:
-            if rule.kind in PLATFORM_CAPABILITIES["mihomo"].domain.unsupported_kinds:
-                continue
-            raise ValueError(f"unsupported mihomo domain mapping implementation for {rule.kind}")
-        if implementation == "plain":
-            normalized = rule.value
-        elif implementation == "leading-dot":
-            normalized = f".{rule.value}"
-        else:
-            raise ValueError(f"unsupported mihomo domain mapping implementation: {implementation}")
-
-        if normalized in seen:
+        normalized = render_mihomo_domain_entry(
+            rule.kind, rule.value, MIHOMO_KIND_MAP, unsupported_kinds
+        )
+        if normalized is None or normalized in seen:
             continue
         seen.add(normalized)
         entries.append(normalized)
@@ -850,11 +833,7 @@ def export_data_dir_lists(
         write_rule_set(name, base_output.rules)
 
         if name in PER_CATEGORY_CN_DERIVATIVES:
-            cn_rules = [
-                rule
-                for rule in rule_set_output.rules_by_attr.get("cn", [])
-                if not domain_rule_is_covered(rule.kind, rule.value, cn_base_keys)
-            ]
+            cn_rules = rule_set_output.rules_by_attr.get("cn", [])
             if cn_rules:
                 write_rule_set(f"{name}@cn", cn_rules)
 

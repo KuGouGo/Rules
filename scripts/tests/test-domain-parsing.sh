@@ -361,7 +361,7 @@ DOMAIN-KEYWORD,cn-keyword
 EOF
 
   cat > "$TMP_DIR/include_filter/expected.mihomo.txt" <<'EOF'
-.example.com
++.example.com
 EOF
 
   assert_file_equals \
@@ -690,6 +690,7 @@ domain:games-mainland.example @cn
 EOF
   cat > "$TMP_DIR/region_derivatives/data/apple" <<'EOF'
 domain:apple-cn.example @cn
+domain:sub.mainland.example @cn
 domain:apple-global.example
 EOF
   cat > "$TMP_DIR/region_derivatives/data/tracking-ads" <<'EOF'
@@ -753,6 +754,7 @@ EOF
 
   cat > "$TMP_DIR/region_derivatives/apple_cn_expected.list" <<'EOF'
 DOMAIN-SUFFIX,apple-cn.example
+DOMAIN-SUFFIX,sub.mainland.example
 EOF
   assert_file_equals \
     "$TMP_DIR/region_derivatives/apple_cn_expected.list" \
@@ -1041,6 +1043,9 @@ test_mihomo_domain_text_generation() {
   cat > "$TMP_DIR/mihomo_domain_in.list" <<'EOF'
 DOMAIN,exact.example.com
 DOMAIN-SUFFIX,example.org
+DOMAIN-REGEX,^[^.]+\.sub\.example\.org$
+DOMAIN-REGEX,^(?:[^.]+\.)+onlysub\.example\.org$
+DOMAIN-REGEX,^(?:[^.]+\.)*stun\.[^.]+\.[^.]+$
 DOMAIN-KEYWORD,ignored-keyword
 DOMAIN-REGEX,^ignored$
 EOF
@@ -1050,13 +1055,16 @@ EOF
 
   cat > "$TMP_DIR/mihomo_domain_expected.txt" <<'EOF'
 exact.example.com
-.example.org
++.example.org
+*.sub.example.org
+.onlysub.example.org
++.stun.*.*
 EOF
 
   assert_file_equals \
     "$TMP_DIR/mihomo_domain_expected.txt" \
     "$TMP_DIR/mihomo_domain_out.txt" \
-    "mihomo domain text keeps only DOMAIN/DOMAIN-SUFFIX entries"
+    "mihomo domain text keeps DOMAIN, DOMAIN-SUFFIX, and wildcard-compatible DOMAIN-REGEX entries"
 
   cat > "$TMP_DIR/mihomo_keyword_only.list" <<'EOF'
 DOMAIN-KEYWORD,only-keyword

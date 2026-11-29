@@ -9,6 +9,8 @@ from pathlib import Path
 
 DOMAIN_RULE_TYPES = {"DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "DOMAIN-REGEX"}
 DOMAIN_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_WILDCARD_PREFIX_PLUS = r"(?:[^.]+\.)*"
+_WILDCARD_PREFIX_DOT = r"(?:[^.]+\.)+"
 
 ASCII_WHITESPACE_RE = re.compile(r"[\t\n\x0b\x0c\r\x1c-\x1f ]")
 GEOGRAPHIC_BASE_EXCLUDED_ATTRS = {
@@ -270,3 +272,67 @@ def normalized_semantic_entries(entries: Counter[RuleEntry]) -> Counter[RuleEntr
             continue
         result[(kind, value)] = 1 if count else 0
     return +result
+
+
+def mihomo_wildcard_from_regex(pattern: str) -> str | None:
+    if not (pattern.startswith("^") and pattern.endswith("$")):
+        return None
+    body = pattern[1:-1]
+    if body.startswith(_WILDCARD_PREFIX_PLUS):
+        prefix = "+."
+        body = body[len(_WILDCARD_PREFIX_PLUS):]
+    elif body.startswith(_WILDCARD_PREFIX_DOT):
+        prefix = "."
+        body = body[len(_WILDCARD_PREFIX_DOT):]
+    else:
+        prefix = ""
+    if not body:
+        return None
+    segments = body.split(r"\.")
+    if not prefix and len(segments) < 2:
+        return None
+    labels: list[str] = []
+    for segment in segments:
+        if segment == "[^.]+":
+            labels.append("*")
+        elif DOMAIN_LABEL_RE.fullmatch(segment):
+            labels.append(segment)
+        else:
+            return None
+    joined = ".".join(labels)
+    if len(joined) > 253:
+        return None
+    if not prefix and "*" not in labels:
+        return None
+    return f"{prefix}{joined}"
+
+
+def render_mihomo_domain_entry(
+    kind: str,
+    value: str,
+    rule_mappings: dict[str, str],
+    unsupported_kinds: frozenset[str],
+) -> str | None:
+    if kind in unsupported_kinds:
+        return None
+    implementation = rule_mappings.get(kind)
+    if implementation == "plain":
+        return value
+    if implementation == "plus-dot":
+        return f"+.{value}"
+    if implementation == "wildcard-regex":
+        return mihomo_wildcard_from_regex(value)
+    raise ValueError(f"unsupported mihomo domain mapping implementation: {implementation!r}")
+
+
+def capability_supports_domain_rule(capability: object, kind: str, value: str) -> bool:
+    unsupported_kinds = getattr(capability, "unsupported_kinds")
+    if kind in unsupported_kinds:
+        return False
+    rule_mappings = getattr(capability, "rule_mappings")
+    implementation = rule_mappings.get(kind)
+    if implementation is None:
+        raise ValueError(f"rule kind {kind} is not classified by this implementation")
+    if implementation == "wildcard-regex":
+        return mihomo_wildcard_from_regex(value) is not None
+    return True

@@ -34,11 +34,11 @@
     "format": "binary",
     "rule_mappings": {
      "DOMAIN": "plain",
-     "DOMAIN-SUFFIX": "leading-dot"
+     "DOMAIN-REGEX": "wildcard-regex",
+     "DOMAIN-SUFFIX": "plus-dot"
     },
     "unsupported_kinds": [
-     "DOMAIN-KEYWORD",
-     "DOMAIN-REGEX"
+     "DOMAIN-KEYWORD"
     ]
    },
    "ip": {
