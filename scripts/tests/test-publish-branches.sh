@@ -85,7 +85,7 @@ printf 'srs-ip\n' > "$REPO/.output/ip/sing-box/test.srs"
 printf 'mrs-domain\n' > "$REPO/.output/domain/mihomo/test.mrs"
 printf 'mrs-ip\n' > "$REPO/.output/ip/mihomo/test.mrs"
 mkdir -p "$REPO/.output/.canonical/domain" "$REPO/.output/.canonical/ip"
-printf 'DOMAIN-SUFFIX,example.com\n' > "$REPO/.output/.canonical/domain/test.list"
+printf 'DOMAIN-SUFFIX,example.com\nDOMAIN-KEYWORD,skipme\nDOMAIN-REGEX,^foo[0-9]+\\.example\\.com$\nDOMAIN-REGEX,^[^.]+\\.lan$\n' > "$REPO/.output/.canonical/domain/test.list"
 printf 'IP-CIDR,192.0.2.0/24,no-resolve\n' > "$REPO/.output/.canonical/ip/test.list"
 
 git -C "$REPO" init -q
@@ -138,6 +138,22 @@ for branch in "${BRANCHES[@]}"; do
     exit 1
   fi
 done
+
+git --git-dir="$REMOTE" show refs/heads/sing-box:README.md | grep -Fx '| domain/test.srs | 4 |' >/dev/null || {
+  echo "test failed: sing-box README missing accurate domain/test.srs entry count" >&2
+  git --git-dir="$REMOTE" show refs/heads/sing-box:README.md >&2
+  exit 1
+}
+git --git-dir="$REMOTE" show refs/heads/mihomo:README.md | grep -Fx '| domain/test.mrs | 2 |' >/dev/null || {
+  echo "test failed: mihomo README missing accurate filtered domain/test.mrs entry count" >&2
+  git --git-dir="$REMOTE" show refs/heads/mihomo:README.md >&2
+  exit 1
+}
+git --git-dir="$REMOTE" show refs/heads/mihomo:README.md | grep -Fx '| ip/test.mrs | 1 |' >/dev/null || {
+  echo "test failed: mihomo README missing ip/test.mrs entry count" >&2
+  git --git-dir="$REMOTE" show refs/heads/mihomo:README.md >&2
+  exit 1
+}
 
 ARTIFACT_SOURCE_SHA="$SOURCE_SHA" \
   "$REPO/scripts/commands/publish-branches.sh" >"$TMP_DIR/skip.log" 2>&1 || {

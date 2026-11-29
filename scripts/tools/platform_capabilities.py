@@ -22,6 +22,7 @@ KNOWN_RULE_KINDS = {
 }
 KNOWN_FORMATS = {"binary", "classical", "yaml"}
 KNOWN_COMPILERS = {"none", "sing-box", "mihomo-domain", "mihomo-ipcidr"}
+KNOWN_MIHOMO_DOMAIN_MAPPINGS = {"plain", "plus-dot", "wildcard-regex"}
 
 
 @dataclass(frozen=True)
@@ -116,6 +117,12 @@ def _load_capability(value: Any, section: str, declared: frozenset[str], locatio
     ):
         if item not in allowed:
             raise ValueError(f"{item_location} has unsupported implementation {item!r}")
+    if compiler == "mihomo-domain":
+        for kind, target in mappings.items():
+            if target not in KNOWN_MIHOMO_DOMAIN_MAPPINGS:
+                raise ValueError(
+                    f"{location}.rule_mappings.{kind} has unsupported implementation {target!r}"
+                )
     extension = _require_string(value["extension"], f"{location}.extension")
     if not PLATFORM_EXTENSION_RE.fullmatch(extension):
         raise ValueError(f"{location}.extension must be lowercase alphanumeric without a dot")

@@ -8,6 +8,7 @@ from domain_rules import (
     compact_domain_rules,
     domain_rule_is_covered,
     domain_value_errors,
+    mihomo_wildcard_from_regex,
     normalize_domain_value,
 )
 
@@ -89,6 +90,36 @@ class DomainRulesTest(unittest.TestCase):
             semantic_entries(compacted),
             semantic_entries(rules),
         )
+
+    def test_mihomo_wildcard_from_regex(self):
+        self.assertEqual(
+            mihomo_wildcard_from_regex(r"^[^.]+\.lan$"),
+            "*.lan",
+        )
+        self.assertEqual(
+            mihomo_wildcard_from_regex(r"^[^.]+\.square-enix\.com$"),
+            "*.square-enix.com",
+        )
+        self.assertEqual(
+            mihomo_wildcard_from_regex(r"^[^.]+\.[^.]+\.xboxlive\.com$"),
+            "*.*.xboxlive.com",
+        )
+        self.assertEqual(
+            mihomo_wildcard_from_regex(r"^time\.[^.]+\.com$"),
+            "time.*.com",
+        )
+        self.assertEqual(
+            mihomo_wildcard_from_regex(r"^(?:[^.]+\.)+baidu\.com$"),
+            ".baidu.com",
+        )
+        self.assertEqual(
+            mihomo_wildcard_from_regex(r"^(?:[^.]+\.)*stun\.[^.]+\.[^.]+$"),
+            "+.stun.*.*",
+        )
+        self.assertIsNone(mihomo_wildcard_from_regex(r"^[^.]+$"))
+        self.assertIsNone(mihomo_wildcard_from_regex(r"^cn-regex\.example$"))
+        self.assertIsNone(mihomo_wildcard_from_regex(r"^Foo\."))
+        self.assertIsNone(mihomo_wildcard_from_regex(r"^hses[1-7]?\.akamaized\.net$"))
 
 
 if __name__ == "__main__":

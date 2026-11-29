@@ -18,7 +18,7 @@
 | Quantumult X | [`quanx`](https://github.com/KuGouGo/Rules/tree/quanx) | `.list` | 精确、后缀、关键词（不含正则） |
 | Egern | [`egern`](https://github.com/KuGouGo/Rules/tree/egern) | `.yaml` | 精确、后缀、关键词、正则 |
 | sing-box | [`sing-box`](https://github.com/KuGouGo/Rules/tree/sing-box) | `.srs` | 精确、后缀、关键词、正则 |
-| mihomo | [`mihomo`](https://github.com/KuGouGo/Rules/tree/mihomo) | `.mrs` | 精确、后缀（不含关键词与正则） |
+| mihomo | [`mihomo`](https://github.com/KuGouGo/Rules/tree/mihomo) | `.mrs` | 精确、后缀、通配（不含关键词与通用正则） |
 
 订阅地址格式：
 

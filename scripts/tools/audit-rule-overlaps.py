@@ -9,6 +9,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from domain_rules import (
+    capability_supports_domain_rule,
     compact_domain_rules,
     parse_classical_domain_file,
 )
@@ -167,7 +168,7 @@ def platform_loss_audit(root: Path) -> dict:
         for platform, capability in capabilities.items():
             counts: dict[str, int] = defaultdict(int)
             for rule in rules:
-                if rule.kind in capability.domain.unsupported_kinds:
+                if not capability_supports_domain_rule(capability.domain, rule.kind, rule.value):
                     counts[rule.kind] += 1
             if counts:
                 entry = by_platform[platform]

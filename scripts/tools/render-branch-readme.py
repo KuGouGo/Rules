@@ -6,6 +6,13 @@ import argparse
 import sys
 from pathlib import Path
 
+from domain_rules import (
+    capability_supports_domain_rule,
+    parse_classical_domain_file,
+    render_mihomo_domain_entry,
+)
+from platform_capabilities import load_platform_capabilities
+
 MARKER = "<!-- artifact-table -->"
 
 
@@ -39,8 +46,7 @@ def collect_rows(platform: str, artifact_root: Path) -> list[tuple[str, int]]:
             for path in sorted(directory.glob("*.yaml")):
                 rows.append((f"{section}/{path.name}", yaml_entry_count(path)))
     elif platform in {"sing-box", "mihomo"}:
-
-
+        domain_capability = load_platform_capabilities().platform(platform).domain
         for section in ("domain", "ip"):
             extension = "srs" if platform == "sing-box" else "mrs"
             artifact_dir = artifact_root / section / platform
@@ -50,7 +56,35 @@ def collect_rows(platform: str, artifact_root: Path) -> list[tuple[str, int]]:
             for path in sorted(canonical_dir.glob("*.list")):
                 if not (artifact_dir / f"{path.stem}.{extension}").exists():
                     continue
-                rows.append((f"{section}/{path.stem}", text_entries(path)))
+                if section == "ip":
+                    count = text_entries(path)
+                else:
+                    rules, errors = parse_classical_domain_file(path, allow_single_label_suffix=True)
+                    if errors:
+                        raise ValueError("\n".join(errors))
+                    if platform == "mihomo":
+                        count = len(
+                            {
+                                entry
+                                for rule in rules
+                                if (
+                                    entry := render_mihomo_domain_entry(
+                                        rule.kind,
+                                        rule.value,
+                                        domain_capability.rule_mappings,
+                                        domain_capability.unsupported_kinds,
+                                    )
+                                )
+                                is not None
+                            }
+                        )
+                    else:
+                        count = sum(
+                            1
+                            for rule in rules
+                            if capability_supports_domain_rule(domain_capability, rule.kind, rule.value)
+                        )
+                rows.append((f"{section}/{path.stem}.{extension}", count))
     else:
         raise ValueError(f"unsupported platform: {platform}")
     return rows
