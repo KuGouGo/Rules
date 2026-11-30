@@ -1,0 +1,10 @@
+# Apple Intelligence, Siri core backend, and Private Cloud Compute OHTTP relays.
+DOMAIN,apple-relay.akamaized.net
+DOMAIN,apple-relay.apple.com
+DOMAIN,apple-relay.cloudflare.com
+DOMAIN,apple-relay.fastly-edge.com
+DOMAIN,apple-relay.mask.apple-dns.net
+DOMAIN,cp4.cloudflare.com
+DOMAIN,gspe1-ssl.ls.apple.com
+DOMAIN,guzzoni.apple.com
+DOMAIN,smoot.apple.com

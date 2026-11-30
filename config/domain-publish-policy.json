@@ -7,10 +7,16 @@
  "geographic_roots": [
   "geolocation-!cn"
  ],
+ "geolocation_cn": [
+  "bilibili"
+ ],
  "geolocation_not_cn": [
   "anthropic",
   "apple",
   "bahamut",
+  "bing",
+  "category-entertainment",
+  "category-games-!cn",
   "cloudflare",
   "discord",
   "disney",
@@ -23,6 +29,7 @@
   "instagram",
   "microsoft",
   "netflix",
+  "onedrive",
   "openai",
   "oracle",
   "paypal",
@@ -37,10 +44,17 @@
   "xai",
   "youtube"
  ],
- "schema_version": 5,
+ "output_renames": {
+  "category-ai-chat-!cn": "ai",
+  "category-entertainment": "media",
+  "category-game-platforms-download": "games-download",
+  "category-games-!cn": "games",
+  "geolocation-!cn": "proxy"
+ },
+ "schema_version": 6,
  "standalone": [
-  "apple-intelligence",
   "category-ai-chat-!cn",
+  "category-game-platforms-download",
   "google-gemini",
   "speedtest"
  ]

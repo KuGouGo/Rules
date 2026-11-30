@@ -297,4 +297,30 @@ if ! grep -Fq "malformed iptoasn row" "$TMP_DIR/malformed.stderr"; then
   exit 1
 fi
 
+cat > "$TMP_DIR/exclude-registry.txt" <<'CIDRS'
+198.51.100.0/23
+203.0.113.0/24
+2001:db8:10::/47
+CIDRS
+cat > "$TMP_DIR/exclude-snap-v4.tsv" <<'TSV'
+3325256704	3325256959	132203	CN	TENCENT-NET-AP-CN
+3405803776	3405803903	45102	CN	ALIBABA-CN-NET
+3405803904	3405804031	4134	CN	CHINANET-BACKBONE
+TSV
+gzip -c "$TMP_DIR/exclude-snap-v4.tsv" > "$TMP_DIR/exclude-snap-v4.tsv.gz"
+cat > "$TMP_DIR/exclude-snap-v6.tsv" <<'TSV'
+2001:db8:10::	2001:db8:10:ffff:ffff:ffff:ffff:ffff	132203	CN	TENCENT-NET-AP-CN
+2001:db8:11::	2001:db8:11:ffff:ffff:ffff:ffff:ffff	4134	CN	CHINANET-BACKBONE
+TSV
+
+python3 "$ROOT/scripts/tools/normalize-ip-rules.py" \
+  exclude-asns \
+  "$TMP_DIR/exclude-filtered.cidr.txt" \
+  --asns '45102,132203' \
+  --snapshots "$TMP_DIR/exclude-snap-v4.tsv.gz" "$TMP_DIR/exclude-snap-v6.tsv" \
+  --inputs "$TMP_DIR/exclude-registry.txt"
+assert_file_content \
+  "$TMP_DIR/exclude-filtered.cidr.txt" \
+  $'198.51.101.0/24\n203.0.113.128/25\n2001:db8:11::/48'
+
 echo "ip normalization tests passed"

@@ -1,12 +1,12 @@
 # Rules / sing-box
 
-本分支存放 sing-box 专用规则，每日随 `main` 分支重新构建并整支覆盖。分支里只有 `README.md`、`domain/` 和 `ip/`。如需固定版本，可将订阅地址中的分支名替换为对应提交的 SHA。
+本分支存放 sing-box 专用规则，每日随 `main` 分支重新构建并整支覆盖。分支里只有 `README.md`、`domain/` 和 `ip/`。
 
 ## 规则说明
 
-- **文件格式**：`domain/` 与 `ip/` 均为官方编译器生成的二进制 `.srs` 规则集。
-- **域名规则**：包含精确域名、后缀、关键词与正则四类规则。
-- **IP 规则**：包含 IPv4 与 IPv6 CIDR。
+- **文件格式**：`domain/` 与 `ip/` 均为官方编译生成的 `.srs` 二进制规则集。
+- **订阅方式**：在 `route.rule_set` 中将 `type` 设为 `remote`、`format` 设为 `binary` 即可直接引用。
+- **分类说明与顺序**：各规则的适用范围及推荐分流顺序见 [主 README 规则说明](https://github.com/KuGouGo/Rules/blob/main/README.md#规则说明)。
 
 ## 配置示例
 

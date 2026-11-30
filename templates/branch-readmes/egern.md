@@ -1,12 +1,12 @@
 # Rules / Egern
 
-本分支存放 Egern 专用规则，每日随 `main` 分支重新构建并整支覆盖。分支里只有 `README.md`、`domain/` 和 `ip/`。如需固定版本，可将订阅地址中的分支名替换为对应提交的 SHA。
+本分支存放 Egern 专用规则，每日随 `main` 分支重新构建并整支覆盖。分支里只有 `README.md`、`domain/` 和 `ip/`。
 
 ## 规则说明
 
-- **文件格式**：`domain/` 与 `ip/` 均为 `.yaml` 规则集。
-- **域名规则**：包含 `domain_set`、`domain_suffix_set`、`domain_keyword_set`、`domain_regex_set`。
-- **IP 规则**：包含 `ip_cidr_set`（IPv4）与 `ip_cidr6_set`（IPv6），默认启用 `no_resolve: true`。
+- **文件格式**：`domain/` 与 `ip/` 均为 `.yaml` 规则集，可直接通过 `rule_set` 订阅。
+- **IP 规则**：默认启用 `no_resolve: true`，不会触发多余的本地 DNS 解析。
+- **分类说明与顺序**：各规则的适用范围及推荐分流顺序见 [主 README 规则说明](https://github.com/KuGouGo/Rules/blob/main/README.md#规则说明)。
 
 ## 配置示例
 

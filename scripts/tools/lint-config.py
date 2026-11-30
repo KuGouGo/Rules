@@ -17,22 +17,22 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE_IMPLEMENTATIONS = {
     "domain": {
         "dlc": ("git", "git-tree"),
-        "shellcrash-fakeip": ("text", "domain-set-text"),
     },
-"ip": {
+    "ip": {
         "chnroutes-bgp-ipv4": ("text", "cidr-text"),
-        "cn-17mon-ipv4": ("text", "cidr-text"),
         "cn-clang-ipv46": ("text", "cidr-text"),
         "cn-ipv46-apnic": ("text", "cidr-text"),
+        "cn-ipverse-ipv6": ("text", "cidr-text"),
+        "cn-metowolf-ipv4": ("text", "cidr-text"),
         "gaoyifan-cn-ipv4": ("text", "cidr-text"),
         "gaoyifan-cn-ipv6": ("text", "cidr-text"),
         "iptoasn-ipv4": ("text", "iptoasn-tsv"),
         "iptoasn-ipv6": ("text", "iptoasn-tsv"),
-},
+    },
 }
 REQUIRED_DOMAIN_SOURCES = set(SOURCE_IMPLEMENTATIONS["domain"])
 REQUIRED_IP_SOURCES = set(SOURCE_IMPLEMENTATIONS["ip"])
-REQUIRED_ASN_GROUPS = {"telegram", "apple", "google"}
+REQUIRED_ASN_GROUPS = {"apple", "facebook", "google", "netflix", "twitter"}
 SUPPORTED_PARSERS = {
     parser
     for section in SOURCE_IMPLEMENTATIONS.values()
@@ -42,7 +42,7 @@ ALLOWED_REQUIREMENTS = {"required", "optional"}
 ALLOWED_FAMILIES = {"any", "ipv4", "ipv6", "dual"}
 ALLOWED_TRUST_VALUES = {"community", "official", "registry"}
 ALLOWED_KINDS = {
-    "domain": {"git", "text", "yaml"},
+    "domain": {"git"},
     "ip": {"text"},
 }
 
@@ -108,6 +108,9 @@ def validate_source(section: str, name: str, item: object, reporter: Reporter) -
     parser = item.get("parser")
     if parser not in SUPPORTED_PARSERS:
         reporter.error(f"{location}.parser", f"unsupported or missing parser {parser!r}")
+
+    if "target" in item:
+        reporter.error(f"{location}.target", "unexpected target field")
 
     expected_implementation = SOURCE_IMPLEMENTATIONS.get(section, {}).get(name)
     if expected_implementation is not None:
@@ -219,6 +222,34 @@ def validate_upstreams(data: dict, reporter: Reporter) -> None:
         if not is_positive_int(rules.get("max_auto_add")):
             reporter.error(f"{location}.max_auto_add", f"must be a positive integer, got {rules.get('max_auto_add')!r}")
 
+    exclude_asns = data.get("cn_exclude_registry_asns")
+    if (
+        not isinstance(exclude_asns, list)
+        or not exclude_asns
+        or any(not is_positive_int(asn) for asn in exclude_asns)
+        or len(exclude_asns) != len(set(exclude_asns))
+    ):
+        reporter.error(
+            "upstreams.cn_exclude_registry_asns",
+            "must be a non-empty list of unique positive integer ASNs",
+        )
+    elif exclude_asns != sorted(exclude_asns):
+        reporter.error(
+            "upstreams.cn_exclude_registry_asns",
+            "must be sorted in ascending order",
+        )
+
+    custom_ip_dir = ROOT / "sources" / "custom" / "ip"
+    if custom_ip_dir.is_dir():
+        custom_ip_stems = {path.stem for path in custom_ip_dir.glob("*.list")}
+        upstream_ip_outputs = {"cn"} | set(asn_groups)
+        ip_collisions = sorted(custom_ip_stems & upstream_ip_outputs)
+        if ip_collisions:
+            reporter.error(
+                "upstreams.ip.custom_collision",
+                f"upstream IP outputs collide with custom IP lists: {ip_collisions}",
+            )
+
 
 def validate_domain_publish_policy(data: dict, reporter: Reporter) -> None:
 
@@ -242,6 +273,19 @@ def validate_domain_publish_policy(data: dict, reporter: Reporter) -> None:
             f"{location}.geolocation_not_cn",
             f"missing README-promised lists: {missing}",
         )
+    custom_domain_dir = ROOT / "sources" / "custom" / "domain"
+    if custom_domain_dir.is_dir():
+        custom_stems = {path.stem for path in custom_domain_dir.glob("*.list")}
+        published_domain_names = (
+            (policy.geolocation_cn | policy.geolocation_not_cn | policy.standalone | policy.geographic_roots)
+            - set(policy.output_renames)
+        ) | set(policy.output_renames.values())
+        custom_collisions = sorted(published_domain_names & custom_stems)
+        if custom_collisions:
+            reporter.error(
+                f"{location}.custom_collision",
+                f"published lists collide with custom domain lists: {custom_collisions}",
+            )
 
 
 

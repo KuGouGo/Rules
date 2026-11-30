@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 GEO_CN = "geolocation-cn"
 GEO_NOT_CN = "geolocation-!cn"
 
@@ -15,9 +15,11 @@ GEO_NOT_CN = "geolocation-!cn"
 @dataclass(frozen=True)
 class PublishPolicy:
     geographic_roots: frozenset[str]
+    geolocation_cn: frozenset[str]
     geolocation_not_cn: frozenset[str]
     standalone: frozenset[str]
     compatibility_replacements: dict[str, str]
+    output_renames: dict[str, str]
 
 
 def _name_list(source: str, location: str, value: object) -> frozenset[str]:
@@ -38,9 +40,11 @@ def parse_publish_policy(data: object, source: str = "publish policy") -> Publis
     expected = {
         "schema_version",
         "geographic_roots",
+        "geolocation_cn",
         "geolocation_not_cn",
         "standalone",
         "compatibility_replacements",
+        "output_renames",
     }
     if set(data) != expected:
         raise ValueError(f"{source}: expected exactly {', '.join(sorted(expected))}")
@@ -75,11 +79,61 @@ def parse_publish_policy(data: object, source: str = "publish policy") -> Publis
             "(cn covers geolocation-cn/tld-cn)"
         )
 
+    geo_cn = _name_list(source, "geolocation_cn", data["geolocation_cn"])
+    geo_not_cn = _name_list(source, "geolocation_not_cn", data["geolocation_not_cn"])
+    standalone = _name_list(source, "standalone", data["standalone"])
+
+    renames = data["output_renames"]
+    if not isinstance(renames, dict) or any(
+        not isinstance(src, str)
+        or not src
+        or not isinstance(dst, str)
+        or not dst
+        or src == dst
+        for src, dst in renames.items()
+    ):
+        raise ValueError(
+            f"{source}: output_renames must map non-empty distinct names"
+        )
+    if list(renames) != sorted(renames):
+        raise ValueError(f"{source}: output_renames must be sorted")
+    if len(set(renames.values())) != len(renames):
+        raise ValueError(f"{source}: output_renames targets must be unique")
+
+    reserved_targets = {".", "..", "cn", "private"} | set(roots)
+    for dst in renames.values():
+        if (
+            dst in reserved_targets
+            or "/" in dst
+            or "\\" in dst
+            or "@" in dst
+            or "\x00" in dst
+            or any(ch.isspace() for ch in dst)
+        ):
+            raise ValueError(f"{source}: invalid output_renames target name: {dst!r}")
+
+    publishable = geo_cn | geo_not_cn | standalone | roots
+    unpublished_sources = sorted(set(renames) - publishable)
+    if unpublished_sources:
+        raise ValueError(
+            f"{source}: output_renames references unpublished lists: "
+            + ", ".join(unpublished_sources)
+        )
+    unrenamed_published = publishable - set(renames)
+    collisions = sorted(set(renames.values()) & unrenamed_published)
+    if collisions:
+        raise ValueError(
+            f"{source}: output_renames targets collide with published lists: "
+            + ", ".join(collisions)
+        )
+
     return PublishPolicy(
         geographic_roots=roots,
-        geolocation_not_cn=_name_list(source, "geolocation_not_cn", data["geolocation_not_cn"]),
-        standalone=_name_list(source, "standalone", data["standalone"]),
+        geolocation_cn=geo_cn,
+        geolocation_not_cn=geo_not_cn,
+        standalone=standalone,
         compatibility_replacements=dict(replacements),
+        output_renames=dict(renames),
     )
 
 

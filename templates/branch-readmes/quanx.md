@@ -1,12 +1,12 @@
 # Rules / Quantumult X
 
-本分支存放 Quantumult X 专用规则，每日随 `main` 分支重新构建并整支覆盖。分支里只有 `README.md`、`domain/` 和 `ip/`。如需固定版本，可将订阅地址中的分支名替换为对应提交的 SHA。
+本分支存放 Quantumult X 专用规则，每日随 `main` 分支重新构建并整支覆盖。分支里只有 `README.md`、`domain/` 和 `ip/`。
 
 ## 规则说明
 
-- **文件格式**：`domain/` 与 `ip/` 均为 `.list` 文本规则集。
-- **域名规则**：转换为 `HOST`、`HOST-SUFFIX`、`HOST-KEYWORD`（不含 `DOMAIN-REGEX`）。
-- **IP 规则**：包含 `IP-CIDR`、`IP6-CIDR`（第三字段为规则名，请通过 `force-policy` 指定实际策略）。
+- **文件格式**：`domain/` 与 `ip/` 均为 `.list` 规则集，可直接填入 `[filter_remote]` 订阅。
+- **策略指定**：请通过 `force-policy` 指定实际分流策略（如 `direct` 或代理策略组名）。
+- **分类说明与顺序**：各规则的适用范围及推荐分流顺序见 [主 README 规则说明](https://github.com/KuGouGo/Rules/blob/main/README.md#规则说明)。
 
 ## 配置示例
 

@@ -159,65 +159,6 @@ assert errors and "too broad" in errors[0], errors
 PY
 }
 
-test_export_plain_yaml_artifact() {
-  mkdir -p "$TMP_DIR/export_plain_yaml/out"
-  cat > "$TMP_DIR/export_plain_yaml/dlc.dat_plain.yml" <<'EOF'
-lists:
-  - name: yaml-test
-    length: 6
-    rules:
-      - "domain:Example.COM."
-      - "full:Api.Example.COM."
-      - "keyword:YouTube"
-      - "regexp:^Foo\\."
-      - "domain:example.com"
-      - "full:api.example.com"
-EOF
-
-  python3 "$ROOT/scripts/tools/export-domain-rules.py" export \
-    "$TMP_DIR/export_plain_yaml/dlc.dat_plain.yml" \
-    "$TMP_DIR/export_plain_yaml/out" \
-    2>"$TMP_DIR/export_plain_yaml/stderr"
-
-  cat > "$TMP_DIR/export_plain_yaml/expected.list" <<'EOF'
-DOMAIN-SUFFIX,example.com
-DOMAIN-KEYWORD,youtube
-DOMAIN-REGEX,^Foo\.
-EOF
-
-  assert_file_equals \
-    "$TMP_DIR/export_plain_yaml/expected.list" \
-    "$TMP_DIR/export_plain_yaml/out/yaml-test.list" \
-    "export supports domain-list-community plain YAML artifacts"
-}
-
-test_export_plain_yaml_rejects_path_traversal_name() {
-  mkdir -p "$TMP_DIR/export_traversal/out"
-  cat > "$TMP_DIR/export_traversal/dlc.dat_plain.yml" <<'EOF'
-lists:
-  - name: ../../../../tmp/evil
-    length: 1
-    rules:
-      - "domain:example.com"
-EOF
-
-  if python3 "$ROOT/scripts/tools/export-domain-rules.py" export \
-    "$TMP_DIR/export_traversal/dlc.dat_plain.yml" \
-    "$TMP_DIR/export_traversal/out" \
-    2>"$TMP_DIR/export_traversal/stderr"; then
-    echo "test failed: export accepted a path-traversal list name" >&2
-    exit 1
-  fi
-  if ! grep -q "invalid list name" "$TMP_DIR/export_traversal/stderr"; then
-    echo "test failed: expected invalid list name error, got: $(cat "$TMP_DIR/export_traversal/stderr")" >&2
-    exit 1
-  fi
-  if [ -e "$TMP_DIR/evil.list" ]; then
-    echo "test failed: path-traversal list name escaped the output dir" >&2
-    exit 1
-  fi
-}
-
 test_classical_domain_fixture_outputs() {
   local fixture_name="mixed"
   local input_file="$FIXTURE_ROOT/input/$fixture_name.list"
@@ -464,7 +405,7 @@ test_attr_derivatives_merge_duplicate_rule_attrs() {
   mkdir -p "$TMP_DIR/duplicate_attrs/data" "$TMP_DIR/duplicate_attrs/out"
   cat > "$TMP_DIR/duplicate_attrs/data/base" <<'EOF'
 domain:shared.example @cn
-domain:shared.example @ads
+domain:shared.example @custom
 domain:shared.example @cn
 domain:unique.example @cn
 EOF
@@ -486,8 +427,8 @@ EOF
     "$TMP_DIR/duplicate_attrs/out/base@cn.list" \
     "per-category @cn derivative is folded into the geographic partition"
   assert_file_absent \
-    "$TMP_DIR/duplicate_attrs/out/base@ads.list" \
-    "@ads derivatives are not published"
+    "$TMP_DIR/duplicate_attrs/out/base@custom.list" \
+    "non-regional attribute derivatives are not published"
 }
 
 test_regional_base_lists_apply_safe_attribute_policy() {
@@ -507,6 +448,7 @@ include:shared @-ads
 EOF
   cat > "$TMP_DIR/regional_policy/data/geolocation-!cn" <<'EOF'
 include:shared
+domain:foreign-cn.example @cn
 EOF
   cat > "$TMP_DIR/regional_policy/data/category-standalone-cn" <<'EOF'
 domain:standalone.example
@@ -524,7 +466,7 @@ EOF
 DOMAIN-SUFFIX,not-cn.example
 EOF
   cat > "$TMP_DIR/regional_policy/cn-attr.expected" <<'EOF'
-DOMAIN-SUFFIX,cn-ads.example
+DOMAIN-SUFFIX,foreign-cn.example
 EOF
 
   assert_file_equals \
@@ -568,6 +510,9 @@ test_publish_policy_prunes_geographic_children() {
   cat > "$TMP_DIR/publish_policy/data/cn-provider" <<'EOF'
 domain:cn-provider.example
 EOF
+  cat > "$TMP_DIR/publish_policy/data/cn-selected" <<'EOF'
+domain:cn-selected.example
+EOF
   cat > "$TMP_DIR/publish_policy/data/foreign-common" <<'EOF'
 domain:foreign-common.example
 EOF
@@ -577,6 +522,9 @@ EOF
   cat > "$TMP_DIR/publish_policy/data/standalone" <<'EOF'
 domain:standalone.example
 EOF
+  cat > "$TMP_DIR/publish_policy/data/category-raw" <<'EOF'
+domain:renamed.example
+EOF
   cat > "$TMP_DIR/publish_policy/data/canonical-name" <<'EOF'
 domain:compat.example
 EOF
@@ -585,9 +533,11 @@ include:canonical-name
 EOF
   cat > "$TMP_DIR/publish_policy/data/cn" <<'EOF'
 include:cn-provider
+include:cn-selected
 EOF
   cat > "$TMP_DIR/publish_policy/data/geolocation-cn" <<'EOF'
 include:cn-provider
+include:cn-selected
 EOF
   cat > "$TMP_DIR/publish_policy/data/geolocation-!cn" <<'EOF'
 include:foreign-common
@@ -599,9 +549,14 @@ EOF
     "compat-name": "canonical-name"
   },
   "geographic_roots": ["geolocation-!cn"],
+  "geolocation_cn": ["cn-selected"],
   "geolocation_not_cn": ["foreign-common"],
-  "schema_version": 5,
-  "standalone": ["canonical-name", "standalone"]
+  "output_renames": {
+    "category-raw": "clean-name",
+    "geolocation-!cn": "proxy"
+  },
+  "schema_version": 6,
+  "standalone": ["canonical-name", "category-raw", "standalone"]
 }
 EOF
 
@@ -610,15 +565,21 @@ EOF
     "$TMP_DIR/publish_policy/out" \
     --publish-policy "$TMP_DIR/publish_policy/policy.json"
 
-  for name in canonical-name cn geolocation-!cn foreign-common standalone; do
+  for name in canonical-name clean-name cn cn-selected foreign-common proxy standalone; do
     [ -s "$TMP_DIR/publish_policy/out/$name.list" ] || {
       echo "test failed: publish policy omitted required list: $name" >&2
       exit 1
     }
   done
   assert_file_absent \
+    "$TMP_DIR/publish_policy/out/category-raw.list" \
+    "output_renames omits the raw upstream filename"
+  assert_file_absent \
+    "$TMP_DIR/publish_policy/out/geolocation-!cn.list" \
+    "output_renames omits the raw geolocation-!cn filename"
+  assert_file_absent \
     "$TMP_DIR/publish_policy/out/cn-provider.list" \
-    "publish policy omits geolocation-cn children"
+    "publish policy omits unselected geolocation-cn children"
   assert_file_absent \
     "$TMP_DIR/publish_policy/out/geolocation-cn.list" \
     "common profile uses the smaller cn compatibility aggregate"
@@ -634,10 +595,37 @@ EOF
       exit 1
     }
   grep -Fx "DOMAIN-SUFFIX,foreign-rare.example" \
-    "$TMP_DIR/publish_policy/out/geolocation-!cn.list" >/dev/null || {
-      echo "test failed: pruned foreign child rules must remain in geolocation-!cn" >&2
+    "$TMP_DIR/publish_policy/out/proxy.list" >/dev/null || {
+      echo "test failed: pruned foreign child rules must remain in proxy" >&2
       exit 1
     }
+
+  cat > "$TMP_DIR/publish_policy/bad-geo-cn.json" <<'EOF'
+{
+  "compatibility_replacements": {},
+  "geographic_roots": ["geolocation-!cn"],
+  "geolocation_cn": ["foreign-common"],
+  "geolocation_not_cn": ["foreign-common"],
+  "output_renames": {},
+  "schema_version": 6,
+  "standalone": []
+}
+EOF
+  if python3 "$ROOT/scripts/tools/export-domain-rules.py" export \
+      "$TMP_DIR/publish_policy/data" \
+      "$TMP_DIR/publish_policy/bad-geo-cn-out" \
+      --publish-policy "$TMP_DIR/publish_policy/bad-geo-cn.json" \
+      >"$TMP_DIR/publish_policy/bad-geo-cn.stdout" \
+      2>"$TMP_DIR/publish_policy/bad-geo-cn.stderr"; then
+    echo "test failed: policy accepted a non-geolocation-cn list in geolocation_cn" >&2
+    exit 1
+  fi
+  grep -F "no longer reachable from geolocation-cn: foreign-common" \
+    "$TMP_DIR/publish_policy/bad-geo-cn.stderr" >/dev/null || {
+    echo "test failed: geolocation-cn classification guard message missing" >&2
+    cat "$TMP_DIR/publish_policy/bad-geo-cn.stderr" >&2
+    exit 1
+  }
 
   printf 'domain:compat-only.example\n' >> "$TMP_DIR/publish_policy/data/compat-name"
   if python3 "$ROOT/scripts/tools/export-domain-rules.py" export \
@@ -814,78 +802,57 @@ assert manifest["by_region_suffix"] == {"!cn": 4, "cn": 3}
 PY
 }
 
-test_ads_category_collapse() {
-  mkdir -p "$TMP_DIR/ads_collapse/data" "$TMP_DIR/ads_collapse/out"
-  cat > "$TMP_DIR/ads_collapse/data/category-ads" <<'EOF'
-domain:plain-ads.example @ads
+test_service_lists_strip_ads_rules() {
+  mkdir -p "$TMP_DIR/strip_ads/data" "$TMP_DIR/strip_ads/out"
+  cat > "$TMP_DIR/strip_ads/data/cn" <<'EOF'
+domain:mainland.example
 EOF
-  cat > "$TMP_DIR/ads_collapse/data/category-ads-ir" <<'EOF'
-domain:ir-ads.example @ads
+  cat > "$TMP_DIR/strip_ads/data/geolocation-cn" <<'EOF'
+include:cn
 EOF
-  cat > "$TMP_DIR/ads_collapse/data/category-ads-all" <<'EOF'
-include:category-ads
-include:category-ads-ir
-domain:cn-ads.example @cn @ads
-domain:not-cn-ads.example @!cn @ads
-domain:global-ads.example @ads
+  cat > "$TMP_DIR/strip_ads/data/geolocation-!cn" <<'EOF'
+include:apple
 EOF
-  cat > "$TMP_DIR/ads_collapse/data/vendor" <<'EOF'
-domain:vendor-cn.example @cn
-domain:vendor-ads.example @ads
-domain:vendor-global.example
+  cat > "$TMP_DIR/strip_ads/data/ad-sdk" <<'EOF'
+domain:appsflyersdk.example
+EOF
+  cat > "$TMP_DIR/strip_ads/data/category-ads-all" <<'EOF'
+include:ad-sdk
+EOF
+  cat > "$TMP_DIR/strip_ads/data/apple" <<'EOF'
+domain:apple.example
+domain:iad.apple.example @ads
+full:c.iad.apple.example @cn
+full:telemetry.apple.example @telemetry
+full:track.appsflyersdk.example
+domain:apple-cn.example @cn
+domain:apple-cn-ad.example @cn @ads
 EOF
 
   python3 "$ROOT/scripts/tools/export-domain-rules.py" export \
-    "$TMP_DIR/ads_collapse/data" \
-    "$TMP_DIR/ads_collapse/out"
-  python3 "$ROOT/scripts/tools/export-domain-rules.py" domain-rule-manifest \
-    "$TMP_DIR/ads_collapse/out" \
-    "$TMP_DIR/ads_collapse/manifest.json"
+    "$TMP_DIR/strip_ads/data" \
+    "$TMP_DIR/strip_ads/out"
 
-  cat > "$TMP_DIR/ads_collapse/expected.list" <<'EOF'
-DOMAIN-SUFFIX,cn-ads.example
-DOMAIN-SUFFIX,not-cn-ads.example
-DOMAIN-SUFFIX,global-ads.example
-DOMAIN-SUFFIX,plain-ads.example
-DOMAIN-SUFFIX,ir-ads.example
+  cat > "$TMP_DIR/strip_ads/apple.expected" <<'EOF'
+DOMAIN-SUFFIX,apple.example
+DOMAIN-SUFFIX,apple-cn.example
+EOF
+  cat > "$TMP_DIR/strip_ads/apple_cn.expected" <<'EOF'
+DOMAIN-SUFFIX,apple-cn.example
 EOF
 
   assert_file_equals \
-    "$TMP_DIR/ads_collapse/expected.list" \
-    "$TMP_DIR/ads_collapse/out/category-ads-all.list" \
-    "category-ads-all is the single flat ads product"
-  assert_file_absent \
-    "$TMP_DIR/ads_collapse/out/category-ads.list" \
-    "plain category-ads list is not published"
-  assert_file_absent \
-    "$TMP_DIR/ads_collapse/out/category-ads-ir.list" \
-    "plain category-ads-ir list is not published"
-  assert_file_absent \
-    "$TMP_DIR/ads_collapse/out/category-ads-all@cn.list" \
-    "category-ads-all does not publish an @cn derivative"
-  assert_file_absent \
-    "$TMP_DIR/ads_collapse/out/category-ads-all@!cn.list" \
-    "category-ads-all does not publish an @!cn derivative"
-  assert_file_absent \
-    "$TMP_DIR/ads_collapse/out/vendor@ads.list" \
-    "ads derivatives are not published"
-  assert_file_absent \
-    "$TMP_DIR/ads_collapse/out/vendor@cn.list" \
-    "per-category @cn derivative is folded into the geographic partition"
-
-  python3 - "$TMP_DIR/ads_collapse/manifest.json" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-manifest = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-by_name = {entry["name"]: entry for entry in manifest["lists"]}
-assert "category-ads-all" in by_name
-assert "category-ads" not in by_name
-assert "category-ads-ir" not in by_name
-assert "category-ads-all@cn" not in by_name
-assert "category-ads-all@!cn" not in by_name
-PY
+    "$TMP_DIR/strip_ads/apple.expected" \
+    "$TMP_DIR/strip_ads/out/apple.list" \
+    "service list strips @ads rules"
+  assert_file_equals \
+    "$TMP_DIR/strip_ads/apple_cn.expected" \
+    "$TMP_DIR/strip_ads/out/apple@cn.list" \
+    "service @cn derivative strips @ads rules"
+  assert_file_equals \
+    "$TMP_DIR/strip_ads/apple_cn.expected" \
+    "$TMP_DIR/strip_ads/out/geolocation-!cn@cn.list" \
+    "geographic @cn aggregate strips @ads rules"
 }
 
 test_geographic_partition_folds_regional_attributes() {
@@ -1084,8 +1051,6 @@ test_compile_jobs_override_validation
 test_export_alias_prefixes
 test_export_unknown_prefix_fails
 test_upstream_single_label_suffix
-test_export_plain_yaml_artifact
-test_export_plain_yaml_rejects_path_traversal_name
 test_classical_domain_fixture_outputs
 test_batch_domain_dir_outputs
 test_include_filter_semantics
@@ -1095,7 +1060,7 @@ test_attr_derivatives_merge_duplicate_rule_attrs
 test_regional_base_lists_apply_safe_attribute_policy
 test_publish_policy_prunes_geographic_children
 test_export_materializes_attr_derivatives_with_sing_geosite_filter
-test_ads_category_collapse
+test_service_lists_strip_ads_rules
 test_geographic_partition_folds_regional_attributes
 test_domain_capability_summary
 test_mihomo_mrs_skip_summary

@@ -124,7 +124,13 @@ class DiscoverAsnGroupsTest(unittest.TestCase):
         self.assertEqual(payload["groups"]["example"]["effective"], [65000])
 
     def test_real_config_discovers_nothing_on_fixture_snapshots(self):
-        snapshots = [[("10.0.0.0", "10.0.0.255", "714", "US", "APPLE-ENGINEERING")]]
+        snapshots = [
+            [
+                ("10.0.0.0", "10.0.0.255", "714", "US", "APPLE-ENGINEERING"),
+                ("10.0.1.0", "10.0.1.255", "19527", "US", "GOOGLE-2 - Google LLC"),
+                ("10.0.2.0", "10.0.2.255", "16591", "US", "GOOGLE-FIBER - Google Fiber Inc."),
+            ]
+        ]
         with tempfile.TemporaryDirectory() as tmp:
             snapshot = Path(tmp) / "s.tsv"
             write_tsv(snapshot, snapshots[0])
@@ -137,8 +143,11 @@ class DiscoverAsnGroupsTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             payload = json.loads(output.read_text(encoding="utf-8"))
             self.assertEqual(payload["groups"]["apple"]["discovered"], [])
+            self.assertEqual(payload["groups"]["facebook"]["discovered"], [])
             self.assertEqual(payload["groups"]["google"]["discovered"], [])
-            self.assertEqual(payload["groups"]["telegram"]["discovered"], [])
+            self.assertEqual(payload["groups"]["netflix"]["discovered"], [])
+            self.assertNotIn("telegram", payload["groups"])
+            self.assertEqual(payload["groups"]["twitter"]["discovered"], [])
 
 
 if __name__ == "__main__":
