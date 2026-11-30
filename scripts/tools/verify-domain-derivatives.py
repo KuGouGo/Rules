@@ -10,8 +10,8 @@ from pathlib import Path
 
 REQUIRED_RULE_SETS = {
     "cn",
-    "geolocation-!cn",
-    "geolocation-!cn@cn",
+    "proxy",
+    "proxy@cn",
 }
 
 
@@ -25,27 +25,30 @@ def main() -> int:
     lists = manifest.get("lists", [])
     names = {entry.get("name", "") for entry in lists}
     aggregate = next(
-        (entry for entry in lists if entry.get("name") == "geolocation-!cn@cn"),
+        (entry for entry in lists if entry.get("name") == "proxy@cn"),
         None,
     )
     aggregate_rules = aggregate.get("rules", 0) if aggregate else 0
 
     print(
         "domain derivative rule sets: "
-        f"geolocation-!cn@cn={aggregate_rules} (min {args.min_aggregate})"
+        f"proxy@cn={aggregate_rules} (min {args.min_aggregate})"
     )
 
     errors = []
     if aggregate is None:
-        errors.append("geolocation-!cn@cn aggregate is missing")
-    elif aggregate_rules < args.min_aggregate:
-        errors.append(
-            f"geolocation-!cn@cn rules too low: {aggregate_rules} < {args.min_aggregate}"
-        )
-    geolocation_regions = set(manifest.get("region_pairs", {}).get("geolocation", []))
-    required_regions = {"!cn"}
-    if not required_regions.issubset(geolocation_regions):
-        errors.append("missing required geolocation regional entry point")
+        errors.append("proxy@cn aggregate is missing")
+    else:
+        if aggregate_rules < args.min_aggregate:
+            errors.append(
+                f"proxy@cn rules too low: {aggregate_rules} < {args.min_aggregate}"
+            )
+        if (
+            aggregate.get("kind") != "attr"
+            or aggregate.get("base") != "proxy"
+            or aggregate.get("attr") != "cn"
+        ):
+            errors.append("proxy@cn must be a cn attribute derivative of proxy")
 
     required_rule_sets = set(REQUIRED_RULE_SETS)
     missing = sorted(required_rule_sets - names)

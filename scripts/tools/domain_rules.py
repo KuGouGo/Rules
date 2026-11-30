@@ -13,10 +13,11 @@ _WILDCARD_PREFIX_PLUS = r"(?:[^.]+\.)*"
 _WILDCARD_PREFIX_DOT = r"(?:[^.]+\.)+"
 
 ASCII_WHITESPACE_RE = re.compile(r"[\t\n\x0b\x0c\r\x1c-\x1f ]")
+UNWANTED_DLC_ATTRS = frozenset({"ads", "telemetry"})
 GEOGRAPHIC_BASE_EXCLUDED_ATTRS = {
-    "cn": frozenset({"!cn", "ads"}),
-    "geolocation-cn": frozenset({"!cn", "ads"}),
-    "geolocation-!cn": frozenset({"cn", "ads"}),
+    "cn": frozenset({"!cn"}) | UNWANTED_DLC_ATTRS,
+    "geolocation-cn": frozenset({"!cn"}) | UNWANTED_DLC_ATTRS,
+    "geolocation-!cn": frozenset({"cn"}) | UNWANTED_DLC_ATTRS,
 }
 
 @dataclass(frozen=True)

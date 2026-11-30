@@ -10,24 +10,21 @@ import _paths
 TOOL = _paths.TOOLS_DIR / "verify-domain-derivatives.py"
 
 
-def build_manifest(required=True, geolocation_pair=True, aggregate_rules=600):
+def build_manifest(required=True, valid_attr=True, aggregate_rules=600):
     lists = [
-        {"name": name, "kind": "attr", "attr": attr}
-        for name, attr in {
-            "cn": "cn",
-            "geolocation-!cn": "!cn",
-            "geolocation-!cn@cn": "cn",
-            "tld-cn": "cn",
-        }.items()
+        {"name": "cn", "kind": "regional", "region_suffix": "cn"},
+        {"name": "proxy", "kind": "base"},
+        {
+            "name": "proxy@cn",
+            "kind": "attr" if valid_attr else "base",
+            "base": "proxy" if valid_attr else "other",
+            "attr": "cn",
+            "rules": aggregate_rules,
+        },
     ]
-    aggregate = next(
-        entry for entry in lists if entry["name"] == "geolocation-!cn@cn"
-    )
-    aggregate["rules"] = aggregate_rules
     if not required:
         lists = [entry for entry in lists if entry["name"] != "cn"]
-    region_pairs = {"geolocation": ["!cn"]} if geolocation_pair else {}
-    return {"lists": lists, "region_pairs": region_pairs}
+    return {"lists": lists, "region_pairs": {}}
 
 
 class VerifyDomainDerivativesTest(unittest.TestCase):
@@ -47,7 +44,7 @@ class VerifyDomainDerivativesTest(unittest.TestCase):
             )
             result = self.run_tool(manifest)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("domain derivative rule sets", result.stdout)
+            self.assertIn("domain derivative rule sets: proxy@cn=600", result.stdout)
 
     def test_aggregate_too_small(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -58,7 +55,7 @@ class VerifyDomainDerivativesTest(unittest.TestCase):
             )
             result = self.run_tool(manifest)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("geolocation-!cn@cn rules too low", result.stderr)
+            self.assertIn("proxy@cn rules too low", result.stderr)
 
     def test_missing_required_rule_set(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -71,16 +68,16 @@ class VerifyDomainDerivativesTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("missing required derivative rule sets", result.stderr)
 
-    def test_missing_geolocation_pair(self):
+    def test_invalid_proxy_cn_classification(self):
         with tempfile.TemporaryDirectory() as tmp:
             manifest = Path(tmp) / "manifest.json"
             manifest.write_text(
-                json.dumps(build_manifest(geolocation_pair=False)),
+                json.dumps(build_manifest(valid_attr=False)),
                 encoding="utf-8",
             )
             result = self.run_tool(manifest)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("missing required geolocation regional entry point", result.stderr)
+            self.assertIn("proxy@cn must be a cn attribute derivative of proxy", result.stderr)
 
 
 if __name__ == "__main__":

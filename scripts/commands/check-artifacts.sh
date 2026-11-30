@@ -15,11 +15,16 @@ MIN_IP_CIDR_GOOGLE="${MIN_IP_CIDR_GOOGLE:-80}"
 MIN_IP_CIDR_GOOGLE_V4="${MIN_IP_CIDR_GOOGLE_V4:-40}"
 
 MIN_IP_CIDR_GOOGLE_V6="${MIN_IP_CIDR_GOOGLE_V6:-10}"
-MIN_IP_CIDR_TELEGRAM="${MIN_IP_CIDR_TELEGRAM:-8}"
+MIN_IP_CIDR_TELEGRAM="${MIN_IP_CIDR_TELEGRAM:-13}"
 MIN_IP_CIDR_APPLE="${MIN_IP_CIDR_APPLE:-10}"
+MIN_IP_CIDR_CLOUDFLARE="${MIN_IP_CIDR_CLOUDFLARE:-15}"
+MIN_IP_CIDR_FACEBOOK="${MIN_IP_CIDR_FACEBOOK:-50}"
+MIN_IP_CIDR_NETFLIX="${MIN_IP_CIDR_NETFLIX:-40}"
+MIN_IP_CIDR_TWITTER="${MIN_IP_CIDR_TWITTER:-10}"
 MIN_IP_CIDR_PRIVATE="${MIN_IP_CIDR_PRIVATE:-15}"
 MIN_DOMAIN_ARTIFACT_FILES="${MIN_DOMAIN_ARTIFACT_FILES:-40}"
 MAX_DOMAIN_ARTIFACT_FILES="${MAX_DOMAIN_ARTIFACT_FILES:-90}"
+MIN_IP_ARTIFACT_FILES="${MIN_IP_ARTIFACT_FILES:-9}"
 
 print_section() {
   local title="$1"
@@ -236,6 +241,10 @@ upstream_ip_min_entries() {
     telegram) printf '%s' "$MIN_IP_CIDR_TELEGRAM" ;;
     private) printf '%s' "$MIN_IP_CIDR_PRIVATE" ;;
     apple) printf '%s' "$MIN_IP_CIDR_APPLE" ;;
+    cloudflare) printf '%s' "$MIN_IP_CIDR_CLOUDFLARE" ;;
+    facebook) printf '%s' "$MIN_IP_CIDR_FACEBOOK" ;;
+    netflix) printf '%s' "$MIN_IP_CIDR_NETFLIX" ;;
+    twitter) printf '%s' "$MIN_IP_CIDR_TWITTER" ;;
     *) printf '' ;;
   esac
 }
@@ -270,7 +279,7 @@ main() {
   print_section "Artifact count checks"
   local platform section extension min_expected
   while IFS=$'\t' read -r platform _public _branch section extension _format _compiler; do
-    if [ "$section" = domain ]; then min_expected="$MIN_DOMAIN_ARTIFACT_FILES"; else min_expected=4; fi
+    if [ "$section" = domain ]; then min_expected="$MIN_DOMAIN_ARTIFACT_FILES"; else min_expected="$MIN_IP_ARTIFACT_FILES"; fi
     check_min_files "$ARTIFACT_ROOT/$section/$platform" "$ARTIFACT_ROOT/$section/$platform/*.${extension}" "$min_expected"
     if [ "$section" = domain ]; then
       check_max_files \

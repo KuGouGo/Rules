@@ -12,6 +12,7 @@ from pathlib import Path
 
 from domain_rules import (
     GEOGRAPHIC_BASE_EXCLUDED_ATTRS,
+    UNWANTED_DLC_ATTRS,
     ParsedDomainRule,
     capability_supports_domain_rule,
     compact_domain_rules,
@@ -65,10 +66,6 @@ PER_CATEGORY_CN_DERIVATIVES = {"apple", "google", "microsoft", "steam"}
 
 
 PUBLISHED_ATTRS = REGIONAL_ATTRS
-
-
-AGGREGATE_ADS_LIST = "category-ads-all"
-ADS_LIST_PREFIX = "category-ads"
 ALWAYS_PUBLISHED_DLC_LISTS = {"cn", "private"}
 CAPABILITY_SCHEMA: PlatformCapabilities = load_platform_capabilities(CAPABILITIES_FILE)
 PLATFORM_CAPABILITIES = CAPABILITY_SCHEMA.platforms
@@ -320,11 +317,6 @@ def filter_base_rule_set(name: str, rules: list[Rule]) -> list[Rule]:
     return [rule for rule in rules if excluded_attrs.isdisjoint(rule.attrs)]
 
 
-def is_plain_ads_category_list(name: str) -> bool:
-
-    return name.startswith(ADS_LIST_PREFIX) and name != AGGREGATE_ADS_LIST
-
-
 def regional_suffix_for_rule_set_name(name: str) -> str | None:
     if name == "cn":
         return "cn"
@@ -401,130 +393,6 @@ def parse_classical_domain_rules(input_file: Path) -> list[Rule]:
     if errors:
         raise ValueError("\n".join(errors))
     return [Rule(kind=rule.kind, value=rule.value, attrs=tuple()) for rule in parsed]
-
-
-YAML_DOUBLE_QUOTE_ESCAPES = {
-    "0": "\x00",
-    "a": "\x07",
-    "b": "\x08",
-    "t": "\t",
-    "n": "\n",
-    "v": "\v",
-    "f": "\f",
-    "r": "\r",
-    "e": "\x1b",
-    " ": " ",
-    '"': '"',
-    "/": "/",
-    "\\": "\\",
-    "N": "\u0085",
-    "_": "\u00a0",
-    "L": "\u2028",
-    "P": "\u2029",
-}
-_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
-_ESCAPE_WIDTHS = {"x": 2, "u": 4, "U": 8}
-
-
-def parse_yaml_double_quoted_scalar(body: str, source: str) -> str:
-
-
-    out: list[str] = []
-    index = 0
-    while index < len(body):
-        char = body[index]
-        if char != "\\":
-            out.append(char)
-            index += 1
-            continue
-        index += 1
-        if index >= len(body):
-            raise ValueError(f"{source}: trailing backslash in double-quoted scalar")
-        marker = body[index]
-        index += 1
-        if marker in YAML_DOUBLE_QUOTE_ESCAPES:
-            out.append(YAML_DOUBLE_QUOTE_ESCAPES[marker])
-            continue
-        width = _ESCAPE_WIDTHS.get(marker)
-        if width is not None:
-            digits = body[index:index + width]
-            if len(digits) != width or any(digit not in _HEX_DIGITS for digit in digits):
-                raise ValueError(f"{source}: invalid \\{marker} escape in double-quoted scalar")
-            try:
-                out.append(chr(int(digits, 16)))
-            except ValueError as exc:
-                raise ValueError(
-                    f"{source}: \\{marker} escape out of Unicode range in double-quoted scalar"
-                ) from exc
-            index += width
-            continue
-        raise ValueError(f"{source}: unsupported escape \\{marker} in double-quoted scalar")
-    return "".join(out)
-
-
-def parse_plain_yaml_quoted_value(raw_value: str, source: str = "<yaml>") -> str:
-    value = raw_value.strip()
-    if len(value) >= 2 and value[0] == value[-1] == '"':
-        return parse_yaml_double_quoted_scalar(value[1:-1], source)
-    if len(value) >= 2 and value[0] == value[-1] == "'":
-        return value[1:-1].replace("''", "'")
-    return value
-
-
-def export_plain_yaml_lists(input_file: Path, output_dir: Path) -> None:
-    output_dir.mkdir(parents=True, exist_ok=True)
-    current_name = ""
-    current_rules: list[Rule] = []
-
-    def flush_current() -> None:
-        if not current_name or not current_rules:
-            return
-        print_platform_skip_summary(current_name, current_rules)
-        compacted, _ = compact_rules(collect_rule_set_output(current_rules).rules)
-        rendered = [render_rule(rule) for rule in compacted]
-        (output_dir / f"{current_name}.list").write_text("\n".join(rendered) + "\n", encoding="utf-8")
-
-    for line_no, raw_line in enumerate(input_file.read_text(encoding="utf-8").splitlines(), start=1):
-        line = raw_line.rstrip()
-        stripped = line.strip()
-        if not stripped or stripped == "lists:":
-            continue
-
-        if stripped.startswith("- name: "):
-            flush_current()
-            current_name = parse_plain_yaml_quoted_value(
-                stripped.removeprefix("- name: "), source=f"{input_file}:{line_no}"
-            )
-            if (
-                not current_name
-                or current_name in {".", ".."}
-                or "/" in current_name
-                or "\\" in current_name
-                or "\x00" in current_name
-            ):
-                raise ValueError(f"{input_file}:{line_no} invalid list name: {current_name!r}")
-            current_rules = []
-            continue
-
-        if stripped in {"rules:"} or stripped.startswith("length: "):
-            continue
-
-        if stripped.startswith("- "):
-            token = parse_plain_yaml_quoted_value(
-                stripped.removeprefix("- "), source=f"{input_file}:{line_no}"
-            )
-            try:
-                kind, value = parse_rule_token(token)
-            except ValueError as exc:
-                raise ValueError(f"{input_file}:{line_no} {exc}") from exc
-            value = normalize_rule_value(kind, value)
-            if value:
-                current_rules.append(Rule(kind=RULE_KIND_MAP[kind], value=value, attrs=tuple()))
-            continue
-
-        raise ValueError(f"{input_file}:{line_no} unsupported plain YAML line: {stripped}")
-
-    flush_current()
 
 
 def write_text_lines(lines: list[str], output_file: Path) -> None:
@@ -649,6 +517,7 @@ def selected_rule_set_names(
         return all_names
 
     common_not_cn = policy.geolocation_not_cn
+    common_cn = policy.geolocation_cn
     geographic_roots = policy.geographic_roots
     if sorted(geographic_roots - all_names):
         raise ValueError(
@@ -656,7 +525,7 @@ def selected_rule_set_names(
             + ", ".join(sorted(geographic_roots - all_names))
         )
 
-    missing = sorted(common_not_cn - all_names)
+    missing = sorted((common_not_cn | common_cn) - all_names)
     if missing:
         raise ValueError(
             "publish policy geographic lists were removed or renamed upstream: "
@@ -671,12 +540,19 @@ def selected_rule_set_names(
             + ", ".join(invalid)
         )
 
+    cn_reachable = reachable_rule_set_names(include_rules, GEO_CN)
+    invalid_cn = sorted(common_cn - cn_reachable)
+    if invalid_cn:
+        raise ValueError(
+            "publish policy geographic lists changed classification and are no longer "
+            "reachable from geolocation-cn: "
+            + ", ".join(invalid_cn)
+        )
+
     core = all_names & ALWAYS_PUBLISHED_DLC_LISTS
     missing_standalone = sorted(policy.standalone - all_names)
     moved_not_cn = sorted(policy.standalone & not_cn_reachable)
-    moved_cn = sorted(
-        policy.standalone & reachable_rule_set_names(include_rules, GEO_CN)
-    )
+    moved_cn = sorted(policy.standalone & cn_reachable)
     if missing_standalone or moved_not_cn or moved_cn:
         details = []
         if missing_standalone:
@@ -689,7 +565,7 @@ def selected_rule_set_names(
             "publish policy standalone lists changed upstream classification: "
             + "; ".join(details)
         )
-    return set(policy.standalone) | common_not_cn | core | geographic_roots
+    return set(policy.standalone) | common_not_cn | set(common_cn) | core | geographic_roots
 
 
 def export_data_dir_lists(
@@ -741,18 +617,44 @@ def export_data_dir_lists(
         cache[name] = combined
         return combined
 
+    unwanted_rules: list[Rule] = [
+        rule
+        for rules in list(direct_rules.values()) + list(affiliated_rules.values())
+        for rule in rules
+        if not UNWANTED_DLC_ATTRS.isdisjoint(rule.attrs)
+    ]
+    if "category-ads-all" in direct_rules or "category-ads-all" in affiliated_rules:
+        unwanted_rules.extend(resolve("category-ads-all"))
+    unwanted_exact_keys = {(rule.kind, rule.value) for rule in unwanted_rules}
+    unwanted_domain_keys = {
+        (rule.kind, rule.value)
+        for rule in unwanted_rules
+        if rule.kind in {"DOMAIN", "DOMAIN-SUFFIX"}
+    }
+
+    def is_unwanted_rule(rule: Rule) -> bool:
+        if not UNWANTED_DLC_ATTRS.isdisjoint(rule.attrs):
+            return True
+        if (rule.kind, rule.value) in unwanted_exact_keys:
+            return True
+        return domain_rule_is_covered(rule.kind, rule.value, unwanted_domain_keys)
+
+    def strip_unwanted_rules(rules: list[Rule]) -> list[Rule]:
+        return [rule for rule in rules if not is_unwanted_rule(rule)]
 
     global_cn: dict[tuple[str, str], Rule] = {}
     global_not_cn: dict[tuple[str, str], Rule] = {}
     for rules in list(direct_rules.values()) + list(affiliated_rules.values()):
         for rule in rules:
+            if is_unwanted_rule(rule):
+                continue
             if "cn" in rule.attrs:
                 global_cn.setdefault((rule.kind, rule.value), rule)
             if "!cn" in rule.attrs:
                 global_not_cn.setdefault((rule.kind, rule.value), rule)
     cn_base_keys = {
         (rule.kind, rule.value)
-        for rule in filter_base_rule_set("cn", resolve("cn"))
+        for rule in filter_base_rule_set("cn", strip_unwanted_rules(resolve("cn")))
     }
     folded_cn = [
         rule
@@ -762,7 +664,7 @@ def export_data_dir_lists(
     folded_not_cn = list(global_not_cn.values())
     geo_cn_base_keys = {
         (rule.kind, rule.value)
-        for rule in filter_base_rule_set(GEO_CN, resolve(GEO_CN))
+        for rule in filter_base_rule_set(GEO_CN, strip_unwanted_rules(resolve(GEO_CN)))
     }
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -782,11 +684,11 @@ def export_data_dir_lists(
                 )
             target_keys = {
                 (rule.kind, rule.value)
-                for rule in collect_rule_set_output(resolve(target)).rules
+                for rule in collect_rule_set_output(strip_unwanted_rules(resolve(target))).rules
             }
             uncovered = [
                 rule
-                for rule in collect_rule_set_output(resolve(alias)).rules
+                for rule in collect_rule_set_output(strip_unwanted_rules(resolve(alias))).rules
                 if not domain_rule_is_covered(rule.kind, rule.value, target_keys)
             ]
             if uncovered:
@@ -796,6 +698,14 @@ def export_data_dir_lists(
                     f"{target}; uncovered={len(uncovered)} ({sample})"
                 )
     selected = selected_rule_set_names(all_names, include_rules, policy)
+    output_renames = policy.output_renames if policy else {}
+    if output_renames:
+        collisions = sorted(set(output_renames.values()) & (selected - set(output_renames)))
+        if collisions:
+            raise ValueError(
+                "publish policy output_renames collides with selected lists: "
+                + ", ".join(collisions)
+            )
     names = sorted(selected)
     skip_totals: dict[str, dict[str, int]] = {}
     skip_affected: dict[str, set[str]] = {}
@@ -810,16 +720,13 @@ def export_data_dir_lists(
         (output_dir / f"{name}.list").write_text("\n".join(rendered) + "\n", encoding="utf-8")
 
     for name in names:
-        if is_plain_ads_category_list(name):
-            continue
-        resolved_rules = resolve(name)
+        published_name = output_renames.get(name, name)
+        resolved_rules = strip_unwanted_rules(resolve(name))
         if name == GEO_NOT_CN:
             resolved_rules = resolved_rules + folded_cn + folded_not_cn
         rule_set_output = collect_rule_set_output(resolved_rules)
         base_rules = filter_base_rule_set(name, resolved_rules)
         if name == GEO_NOT_CN:
-
-
             base_rules = [
                 rule
                 for rule in base_rules
@@ -830,13 +737,12 @@ def export_data_dir_lists(
             if base_rules is resolved_rules
             else collect_rule_set_output(base_rules)
         )
-        write_rule_set(name, base_output.rules)
+        write_rule_set(published_name, base_output.rules)
 
         if name in PER_CATEGORY_CN_DERIVATIVES:
             cn_rules = rule_set_output.rules_by_attr.get("cn", [])
             if cn_rules:
-                write_rule_set(f"{name}@cn", cn_rules)
-
+                write_rule_set(f"{published_name}@cn", cn_rules)
 
         if name == GEO_NOT_CN:
             for attr, rules in sorted(rule_set_output.rules_by_attr.items()):
@@ -847,7 +753,7 @@ def export_data_dir_lists(
                             for rule in rules
                             if not domain_rule_is_covered(rule.kind, rule.value, cn_base_keys)
                         ]
-                    write_rule_set(f"{name}@{attr}", rules)
+                    write_rule_set(f"{published_name}@{attr}", rules)
 
     print_platform_batch_skip_summary(skip_totals, skip_affected)
 
@@ -857,12 +763,9 @@ def export_lists(
     output_dir: Path,
     publish_policy: Path | None = None,
 ) -> None:
-    if input_path.is_dir():
-        export_data_dir_lists(input_path, output_dir, publish_policy)
-        return
-    if publish_policy:
-        raise ValueError("publish policy is supported only for DLC data directories")
-    export_plain_yaml_lists(input_path, output_dir)
+    if not input_path.is_dir():
+        raise ValueError(f"DLC data input must be a directory: {input_path}")
+    export_data_dir_lists(input_path, output_dir, publish_policy)
 
 
 def build_singbox_payload(rules: list[Rule]) -> dict[str, list[str]]:

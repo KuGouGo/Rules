@@ -18,7 +18,7 @@ IP_ARTIFACTS_DIR="$ARTIFACTS_DIR/ip"
 CANONICAL_ARTIFACTS_DIR="$ARTIFACTS_DIR/.canonical"
 DOMAIN_RULE_MANIFEST_FILE="$DOMAIN_ARTIFACTS_DIR/rule-manifest.json"
 
-IP_TEXT_ARTIFACTS=(cn google telegram apple)
+IP_TEXT_ARTIFACTS=(cn apple facebook google netflix twitter)
 
 UPSTREAMS_CONFIG_FILE="$ROOT_DIR/config/upstreams.json"
 
@@ -37,10 +37,14 @@ for section_name in ("domain", "ip"):
     for name, spec in config[section_name].items():
         entries[f"{section_name}.{name}.url"] = spec["url"]
         entries[f"{section_name}.{name}.parser"] = spec["parser"]
+        entries[f"{section_name}.{name}.trust"] = spec["trust"]
         entries[f"{section_name}.{name}.min_entries"] = str(spec["health"]["min_entries"])
         entries[f"{section_name}.{name}.min_raw_bytes"] = str(spec["health"]["min_raw_bytes"])
 for _group, _asns in config.get("asn_groups", {}).items():
     entries[f"asn.{_group}"] = " ".join(str(asn) for asn in _asns)
+entries["cn.exclude_registry_asns"] = ",".join(
+    str(asn) for asn in config.get("cn_exclude_registry_asns", [])
+)
 for key, value in entries.items():
     print(f"{key}\t{value}")
 PY
@@ -75,7 +79,7 @@ while IFS= read -r settings_key; do
       IP_ASN_SOURCE_NAMES+=("$name")
       IP_SOURCE_EXTENSIONS["$name"]="tsv.gz"
       ;;
-    domain:git-tree|domain:domain-set-text) ;;
+    domain:git-tree) ;;
     *)
       echo "unsupported IP source parser for $name: $parser" >&2
       exit 1
@@ -320,13 +324,33 @@ check_ip_text_source_health() {
 }
 
 merge_cn_cidr_sources() {
-  local name slug
-  local -a merge_inputs=()
+  local name slug trust
+  local -a merge_inputs=() registry_inputs=() snapshot_files=()
 
   for name in "${IP_TEXT_SOURCE_NAMES[@]}"; do
     slug="$(slug_of "$name")"
-    merge_inputs+=("$IP_BUILD_TMP_DIR/${slug}.cidr.txt")
+    trust="${UPSTREAM_SETTINGS[ip.${name}.trust]}"
+    if [ "$trust" = "registry" ]; then
+      registry_inputs+=("$IP_BUILD_TMP_DIR/${slug}.cidr.txt")
+    else
+      merge_inputs+=("$IP_BUILD_TMP_DIR/${slug}.cidr.txt")
+    fi
   done
+
+  if [ "${#registry_inputs[@]}" -gt 0 ]; then
+    for name in "${IP_ASN_SOURCE_NAMES[@]}"; do
+      slug="$(slug_of "$name")"
+      snapshot_files+=("$IP_BUILD_TMP_DIR/${slug}.raw.${IP_SOURCE_EXTENSIONS[$name]}")
+    done
+    local filtered_registry="$IP_BUILD_TMP_DIR/cn_registry_filtered.cidr.txt"
+    python3 "$ROOT_DIR/scripts/tools/normalize-ip-rules.py" exclude-asns \
+      "$filtered_registry" \
+      --asns "${UPSTREAM_SETTINGS[cn.exclude_registry_asns]}" \
+      --snapshots "${snapshot_files[@]}" \
+      --inputs "${registry_inputs[@]}"
+    merge_inputs+=("$filtered_registry")
+  fi
+
   merge_cidr_plain_files "$IP_BUILD_TMP_DIR/cn.cidr.txt" "${merge_inputs[@]}"
 }
 
@@ -347,19 +371,6 @@ main() {
     dlc \
     "$WORK_TMP_DIR/domain-list-community/data" \
     "$DOMAIN_RULE_TMP_DIR"
-
-  download_files_parallel \
-    shellcrash-fakeip "${UPSTREAM_SETTINGS[domain.shellcrash-fakeip.url]}" "$WORK_TMP_DIR/shellcrash-fakeip.raw.list"
-
-  : > "$DOMAIN_RULE_TMP_DIR/fakeip-filter.list"
-  python3 "$ROOT_DIR/scripts/tools/merge-domain-rule-source.py" \
-    "$WORK_TMP_DIR/shellcrash-fakeip.raw.list" \
-    "$DOMAIN_RULE_TMP_DIR/fakeip-filter.list" \
-    "$WORK_TMP_DIR/shellcrash-fakeip.normalized.list"
-  check_upstream_health \
-    domain shellcrash-fakeip \
-    "$WORK_TMP_DIR/shellcrash-fakeip.raw.list" \
-    "$WORK_TMP_DIR/shellcrash-fakeip.normalized.list"
 
   python3 "$ROOT_DIR/scripts/tools/export-domain-rules.py" domain-rule-manifest \
     "$DOMAIN_RULE_TMP_DIR" \

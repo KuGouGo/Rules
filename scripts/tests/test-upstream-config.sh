@@ -30,8 +30,10 @@ cat > "$TMP_DIR/bad-domain-publish-policy.json" <<'EOF'
 {
   "compatibility_replacements": {},
   "geographic_roots": ["geolocation-!cn"],
+  "geolocation_cn": [],
   "geolocation_not_cn": ["telegram", "google", "google"],
-  "schema_version": 5,
+  "output_renames": {},
+  "schema_version": 6,
   "standalone": []
 }
 EOF
@@ -39,6 +41,22 @@ assert_lint_fails_with \
   "domain-publish-policy" \
   "domain_publish_policy: geolocation_not_cn must be a list of unique non-empty names" \
   --domain-publish-policy "$TMP_DIR/bad-domain-publish-policy.json"
+
+python3 - <<'PY'
+import json
+from pathlib import Path
+
+policy = json.loads(Path("config/domain-publish-policy.json").read_text(encoding="utf-8"))
+expected_renames = {
+    "category-ai-chat-!cn": "ai",
+    "category-entertainment": "media",
+    "category-game-platforms-download": "games-download",
+    "category-games-!cn": "games",
+    "geolocation-!cn": "proxy",
+}
+if policy.get("output_renames") != expected_renames:
+    raise SystemExit(f"test failed: unexpected output_renames: {policy.get('output_renames')!r}")
+PY
 
 python3 - <<'PY'
 from scripts.tools.platform_capabilities import load_platform_capabilities
@@ -75,11 +93,23 @@ if "cn-clang-ipv4" in ip_sources or "cn-clang-ipv6" in ip_sources:
         "test failed: Clang per-family sources must stay folded into the combined "
         "all_cn_ipv46.txt source (verified byte-for-byte equivalent upstream)"
     )
-cn_17mon = ip_sources.get("cn-17mon-ipv4", {})
-if cn_17mon.get("trust") != "community" or cn_17mon.get("health", {}).get("family") != "ipv4":
-    raise SystemExit("test failed: 17mon China source must be a community IPv4 source")
-if cn_17mon.get("health", {}).get("min_entries", 0) < 7000:
-    raise SystemExit("test failed: 17mon China source must reject heavily truncated output")
+if "cn-17mon-ipv4" in ip_sources:
+    raise SystemExit("test failed: stale 17mon China IP source must remain removed")
+for local_ip_source in ("cloudflare-ipv4", "cloudflare-ipv6", "telegram-cidr"):
+    if local_ip_source in ip_sources:
+        raise SystemExit(f"test failed: small/static IP source {local_ip_source} must not be fetched remotely")
+cn_metowolf = ip_sources.get("cn-metowolf-ipv4", {})
+if cn_metowolf.get("trust") != "community" or cn_metowolf.get("health", {}).get("family") != "ipv4":
+    raise SystemExit("test failed: metowolf China source must be a community IPv4 source")
+if cn_metowolf.get("health", {}).get("min_entries", 0) < 4500:
+    raise SystemExit("test failed: metowolf China source must reject heavily truncated output")
+cn_ipverse = ip_sources.get("cn-ipverse-ipv6", {})
+if cn_ipverse.get("trust") != "registry" or cn_ipverse.get("health", {}).get("family") != "ipv6":
+    raise SystemExit("test failed: ipverse China IPv6 source must be a registry IPv6 source")
+if cn_ipverse.get("health", {}).get("min_entries", 0) < 1500:
+    raise SystemExit("test failed: ipverse China IPv6 source must reject heavily truncated output")
+if config.get("cn_exclude_registry_asns") != [45102, 58453, 132203, 134963, 136907, 396986]:
+    raise SystemExit("test failed: cn_exclude_registry_asns must match reviewed overseas cloud ASNs")
 if "geoip-asn-ipv4" in ip_sources or "geoip-asn-ipv6" in ip_sources:
     raise SystemExit(
         "test failed: GeoLite2-ASN CSV sources were replaced by iptoasn.com snapshots "
@@ -98,10 +128,47 @@ if "aws" in ip_sources:
 if "apple" in ip_sources:
     raise SystemExit("test failed: Apple IP must be a built-in source, not a remote fetch")
 asn_groups = config["asn_groups"]
-if asn_groups["telegram"] != [62041, 62014, 59930, 44907, 211157]:
-    raise SystemExit("test failed: Telegram ASN group must cover all self-owned ASNs")
+if "telegram" in asn_groups or "telegram" in config.get("asn_discovery", {}):
+    raise SystemExit("test failed: Telegram IP must be maintained locally in sources/custom/ip/telegram.list")
+import ipaddress
+tg_path = Path("sources/custom/ip/telegram.list")
+if not tg_path.is_file():
+    raise SystemExit("test failed: sources/custom/ip/telegram.list is missing")
+tg_nets = [
+    ipaddress.ip_network(line.split(",", 1)[1].strip())
+    for line in tg_path.read_text(encoding="utf-8").splitlines()
+    if line.strip() and not line.strip().startswith("#")
+]
+if len(tg_nets) != 13:
+    raise SystemExit(f"test failed: expected 13 canonical Telegram CIDRs, got {len(tg_nets)}")
+required_tg_cidrs = [
+    "91.105.192.0/23",
+    "91.108.4.0/22",
+    "91.108.8.0/21",
+    "91.108.16.0/21",
+    "91.108.56.0/22",
+    "95.161.64.0/20",
+    "149.154.160.0/20",
+    "185.76.151.0/24",
+    "194.221.250.50/32",
+    "2001:b28:f23d::/48",
+    "2001:b28:f23f::/48",
+    "2001:67c:4e8::/48",
+    "2001:b28:f23c::/48",
+    "2a0a:f280::/32",
+]
+for expected_cidr in required_tg_cidrs:
+    net = ipaddress.ip_network(expected_cidr)
+    if not any(net.version == cur.version and net.subnet_of(cur) for cur in tg_nets):
+        raise SystemExit(f"test failed: sources/custom/ip/telegram.list missing coverage for {expected_cidr}")
 if asn_groups["apple"] != [714, 6185]:
     raise SystemExit("test failed: Apple ASN group must be [714, 6185]")
+if asn_groups["facebook"] != [32934, 54115, 63293]:
+    raise SystemExit("test failed: Facebook/Meta ASN group must be [32934, 54115, 63293]")
+if asn_groups["netflix"] != [2906, 40027, 55095]:
+    raise SystemExit("test failed: Netflix ASN group must be [2906, 40027, 55095]")
+if asn_groups["twitter"] != [13414, 35995, 63179]:
+    raise SystemExit("test failed: Twitter/X ASN group must be [13414, 35995, 63179]")
 if 16591 in asn_groups["google"] or 19527 in asn_groups["google"]:
     raise SystemExit("test failed: Google ASN group must exclude Google Fiber AS16591/AS19527")
 if len(asn_groups["google"]) < 20:
@@ -115,13 +182,13 @@ from pathlib import Path
 config = json.loads(Path("config/upstreams.json").read_text(encoding="utf-8"))
 expected_urls = {
     "domain.dlc": "https://github.com/v2fly/domain-list-community.git",
-    "domain.shellcrash-fakeip": "https://raw.githubusercontent.com/juewuy/ShellCrash/refs/heads/dev/public/fake_ip_filter.list",
-    "ip.cn-ipv46-apnic": "https://ispip.clang.cn/all_cn_ipv46_apnic.txt",
-    "ip.cn-17mon-ipv4": "https://raw.githubusercontent.com/17mon/china_ip_list/master/china_ip_list.txt",
+    "ip.chnroutes-bgp-ipv4": "https://raw.githubusercontent.com/misakaio/chnroutes2/master/chnroutes.txt",
     "ip.cn-clang-ipv46": "https://ispip.clang.cn/all_cn_ipv46.txt",
+    "ip.cn-ipv46-apnic": "https://ispip.clang.cn/all_cn_ipv46_apnic.txt",
+    "ip.cn-ipverse-ipv6": "https://raw.githubusercontent.com/ipverse/country-ip-blocks/master/country/cn/ipv6-aggregated.txt",
+    "ip.cn-metowolf-ipv4": "https://raw.githubusercontent.com/metowolf/iplist/master/data/special/china.txt",
     "ip.gaoyifan-cn-ipv4": "https://raw.githubusercontent.com/gaoyifan/china-operator-ip/ip-lists/china.txt",
     "ip.gaoyifan-cn-ipv6": "https://raw.githubusercontent.com/gaoyifan/china-operator-ip/ip-lists/china6.txt",
-    "ip.chnroutes-bgp-ipv4": "https://raw.githubusercontent.com/misakaio/chnroutes2/master/chnroutes.txt",
     "ip.iptoasn-ipv4": "https://iptoasn.com/data/ip2asn-v4-u32.tsv.gz",
     "ip.iptoasn-ipv6": "https://iptoasn.com/data/ip2asn-v6.tsv.gz",
 }
@@ -159,6 +226,16 @@ expected = {
 actual = set(Path("sources/custom/ip/private.list").read_text(encoding="utf-8").splitlines())
 if actual != expected:
     raise SystemExit("test failed: built-in private ranges changed without updating the reviewed baseline")
+
+cf_lines = [
+    ln.strip()
+    for ln in Path("sources/custom/ip/cloudflare.list").read_text(encoding="utf-8").splitlines()
+    if ln.strip() and not ln.lstrip().startswith("#")
+]
+cf_v4 = [ln for ln in cf_lines if ln.startswith("IP-CIDR,")]
+cf_v6 = [ln for ln in cf_lines if ln.startswith("IP-CIDR6,")]
+if len(cf_v4) != 15 or len(cf_v6) != 7:
+    raise SystemExit(f"test failed: unexpected local cloudflare.list counts v4={len(cf_v4)} v6={len(cf_v6)}")
 PY
 
 cp config/upstreams.json "$TMP_DIR/upstreams.invalid-url.json"
@@ -185,7 +262,7 @@ from pathlib import Path
 
 path = Path(sys.argv[1])
 data = json.loads(path.read_text(encoding="utf-8"))
-data["domain"]["unused-domain"] = data["domain"]["shellcrash-fakeip"].copy()
+data["domain"]["unused-domain"] = data["domain"]["dlc"].copy()
 data["ip"]["unused-ip"] = data["ip"]["cn-clang-ipv46"].copy()
 data["asn_groups"]["unused-group"] = [64512]
 path.write_text(json.dumps(data), encoding="utf-8")
@@ -248,6 +325,8 @@ if "HOSTMYAPPLE" not in apple_rules["exclude"] and not any(
 google_rules = discovery["google"]
 if "FIBER" not in google_rules["exclude"] or "PEER" not in google_rules["exclude"]:
     raise SystemExit("test failed: google discovery must exclude Google Fiber and peer/PNI networks")
+if r"^GOOGLE-2\b" not in google_rules["exclude"]:
+    raise SystemExit("test failed: google discovery must exclude AS19527 (GOOGLE-2 - Google LLC)")
 PY
 
 cp config/upstreams.json "$TMP_DIR/upstreams.bad-discovery.json"

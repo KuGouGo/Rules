@@ -10,7 +10,7 @@ from pathlib import Path
 
 script = Path("scripts/commands/sync-upstream.sh").read_text(encoding="utf-8")
 rules = Path("scripts/lib/rules.sh").read_text(encoding="utf-8")
-expected = ["cn", "google", "telegram", "apple"]
+expected = ["cn", "apple", "facebook", "google", "netflix", "twitter"]
 
 match = re.search(r"^IP_TEXT_ARTIFACTS=\(([^)]+)\)$", script, re.MULTILINE)
 if not match:
@@ -99,15 +99,15 @@ for hardcoded_source_line in (
 
 domain_required_snippets = [
     'clone_repository_shallow "${UPSTREAM_SETTINGS[domain.dlc.url]}" "$WORK_TMP_DIR/domain-list-community"',
-    'shellcrash-fakeip "${UPSTREAM_SETTINGS[domain.shellcrash-fakeip.url]}" "$WORK_TMP_DIR/shellcrash-fakeip.raw.list"',
-    '"$WORK_TMP_DIR/shellcrash-fakeip.raw.list"',
-    '"$DOMAIN_RULE_TMP_DIR/fakeip-filter.list"',
     '"$WORK_TMP_DIR/domain-list-community/data"',
     'verify-domain-derivatives.py',
 ]
 for snippet in domain_required_snippets:
     if snippet not in script:
         raise SystemExit(f"test failed: sync-upstream missing domain derivative guard snippet {snippet!r}")
+for retired_domain in ("shellcrash-fakeip", "merge-domain-rule-source.py"):
+    if retired_domain in script:
+        raise SystemExit(f"test failed: retired fakeip upstream reference reintroduced: {retired_domain}")
 
 if "apple.cidr.txt" in script or "private.cidr.txt" in script:
     raise SystemExit("test failed: repository-owned IP lists moved back into the sync stage")

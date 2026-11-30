@@ -167,6 +167,120 @@ def extract_iptoasn_tsv_groups(
         atomic_write_text(output_file, output_text + ("\n" if output_text else ""))
 
 
+def _merge_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    if not intervals:
+        return []
+    ordered = sorted(intervals)
+    merged: list[tuple[int, int]] = [ordered[0]]
+    for start, end in ordered[1:]:
+        prev_start, prev_end = merged[-1]
+        if start <= prev_end + 1:
+            merged[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _subtract_intervals(
+    networks: list[ipaddress.IPv4Network] | list[ipaddress.IPv6Network],
+    excluded: list[tuple[int, int]],
+    address_cls: type[ipaddress.IPv4Address] | type[ipaddress.IPv6Address],
+) -> list[ipaddress._BaseNetwork]:
+    if not networks:
+        return []
+    if not excluded:
+        return list(networks)
+
+    remaining: list[ipaddress._BaseNetwork] = []
+    exc_index = 0
+    exc_count = len(excluded)
+    for network in networks:
+        cur_start = int(network.network_address)
+        cur_end = int(network.broadcast_address)
+        while exc_index < exc_count and excluded[exc_index][1] < cur_start:
+            exc_index += 1
+        scan = exc_index
+        while scan < exc_count and excluded[scan][0] <= cur_end:
+            exc_start, exc_end = excluded[scan]
+            if exc_start > cur_start:
+                remaining.extend(
+                    ipaddress.summarize_address_range(
+                        address_cls(cur_start),
+                        address_cls(exc_start - 1),
+                    )
+                )
+            cur_start = exc_end + 1
+            if cur_start > cur_end:
+                break
+            scan += 1
+        if cur_start <= cur_end:
+            remaining.extend(
+                ipaddress.summarize_address_range(
+                    address_cls(cur_start),
+                    address_cls(cur_end),
+                )
+            )
+    return list(ipaddress.collapse_addresses(remaining))
+
+
+def exclude_asns_from_cidr_files(
+    output_file: Path,
+    asns_csv: str,
+    snapshot_files: list[Path],
+    input_files: list[Path],
+) -> None:
+    import gzip
+
+    excluded_asns: set[str] = set()
+    for token in asns_csv.split(","):
+        value = token.strip()
+        if not value:
+            continue
+        if not value.isdigit() or int(value) <= 0:
+            raise ValueError(f"invalid excluded ASN: {value!r}")
+        excluded_asns.add(str(int(value)))
+    if not excluded_asns:
+        raise ValueError("exclude-asns requires at least one positive ASN")
+
+    excluded_v4: list[tuple[int, int]] = []
+    excluded_v6: list[tuple[int, int]] = []
+    for snapshot_file in snapshot_files:
+        opener = gzip.open if snapshot_file.suffix == ".gz" else open
+        with opener(snapshot_file, "rt", encoding="utf-8") as handle:
+            for row_no, line in enumerate(handle, start=1):
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) < 3:
+                    raise ValueError(f"{snapshot_file}:{row_no} malformed iptoasn row: {line.strip()!r}")
+                if parts[2].strip() not in excluded_asns:
+                    continue
+                start = _iptoasn_endpoint(parts[0].strip(), snapshot_file, row_no)
+                end = _iptoasn_endpoint(parts[1].strip(), snapshot_file, row_no)
+                if start.version != end.version:
+                    raise ValueError(
+                        f"{snapshot_file}:{row_no} mixed address family in range: {start} - {end}"
+                    )
+                pair = (int(start), int(end))
+                if start.version == 4:
+                    excluded_v4.append(pair)
+                else:
+                    excluded_v6.append(pair)
+
+    merged_v4 = _merge_intervals(excluded_v4)
+    merged_v6 = _merge_intervals(excluded_v6)
+
+    values: list[str] = []
+    for input_file in input_files:
+        values.extend(input_file.read_text(encoding="utf-8").splitlines())
+    networks = normalize_networks(values)
+    ipv4 = list(ipaddress.collapse_addresses(n for n in networks if isinstance(n, ipaddress.IPv4Network)))
+    ipv6 = list(ipaddress.collapse_addresses(n for n in networks if isinstance(n, ipaddress.IPv6Network)))
+
+    filtered: list[ipaddress._BaseNetwork] = _subtract_intervals(ipv4, merged_v4, ipaddress.IPv4Address)
+    filtered.extend(_subtract_intervals(ipv6, merged_v6, ipaddress.IPv6Address))
+    output_text = "\n".join(str(network) for network in filtered)
+    atomic_write_text(output_file, output_text + ("\n" if output_text else ""))
+
+
 def classify_plain_cidr(value: str) -> str:
     return "IP-CIDR6" if ipaddress.ip_network(value, strict=False).version == 6 else "IP-CIDR"
 
@@ -324,6 +438,12 @@ def main() -> int:
         help="group specs: name=asn,asn,...",
     )
 
+    exclude_asns_parser = subparsers.add_parser("exclude-asns")
+    exclude_asns_parser.add_argument("output_file")
+    exclude_asns_parser.add_argument("--asns", required=True)
+    exclude_asns_parser.add_argument("--snapshots", nargs="+", required=True)
+    exclude_asns_parser.add_argument("--inputs", nargs="+", required=True)
+
     custom_parser = subparsers.add_parser("custom-source")
     custom_parser.add_argument("input_file")
     custom_parser.add_argument("output_file")
@@ -356,6 +476,13 @@ def main() -> int:
         elif args.command == "iptoasn-tsv-multi":
             extract_iptoasn_tsv_groups(
                 Path(args.input_file), args.output_template, list(args.groups)
+            )
+        elif args.command == "exclude-asns":
+            exclude_asns_from_cidr_files(
+                Path(args.output_file),
+                args.asns,
+                [Path(path) for path in args.snapshots],
+                [Path(path) for path in args.inputs],
             )
         elif args.command == "custom-source":
             input_file = Path(args.input_file)
