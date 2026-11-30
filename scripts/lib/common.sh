@@ -3,7 +3,7 @@
 : "${ROOT:=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 : "${BIN_DIR:=$ROOT/.bin}"
 
-SING_BOX_VERSION="1.14.4"
+SING_BOX_VERSION="1.14.6"
 MIHOMO_VERSION="1.19.34"
 
 setup_tool_cache() {
