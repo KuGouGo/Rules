@@ -210,8 +210,8 @@
   "gaoyifan-cn-ipv4": {
    "health": {
     "family": "ipv4",
-    "min_entries": 6000,
-    "min_raw_bytes": 80000,
+    "min_entries": 3000,
+    "min_raw_bytes": 45000,
     "requirement": "required"
    },
    "kind": "text",
@@ -222,8 +222,8 @@
   "gaoyifan-cn-ipv6": {
    "health": {
     "family": "ipv6",
-    "min_entries": 3000,
-    "min_raw_bytes": 40000,
+    "min_entries": 1000,
+    "min_raw_bytes": 15000,
     "requirement": "required"
    },
    "kind": "text",

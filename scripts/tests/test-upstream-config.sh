@@ -108,6 +108,19 @@ if cn_ipverse.get("trust") != "registry" or cn_ipverse.get("health", {}).get("fa
     raise SystemExit("test failed: ipverse China IPv6 source must be a registry IPv6 source")
 if cn_ipverse.get("health", {}).get("min_entries", 0) < 1500:
     raise SystemExit("test failed: ipverse China IPv6 source must reject heavily truncated output")
+for gaoyifan_name, expected_family, min_floor, max_ceiling in (
+    ("gaoyifan-cn-ipv4", "ipv4", 3000, 4000),
+    ("gaoyifan-cn-ipv6", "ipv6", 1000, 1250),
+):
+    gaoyifan_src = ip_sources.get(gaoyifan_name, {})
+    gaoyifan_health = gaoyifan_src.get("health", {})
+    if gaoyifan_src.get("trust") != "official" or gaoyifan_health.get("family") != expected_family:
+        raise SystemExit(f"test failed: {gaoyifan_name} must remain an official BGP-only {expected_family} source")
+    if not (min_floor <= gaoyifan_health.get("min_entries", 0) <= max_ceiling):
+        raise SystemExit(
+            f"test failed: {gaoyifan_name} min_entries must fit BGP-only china lists "
+            f"([{min_floor}, {max_ceiling}]), got {gaoyifan_health.get('min_entries')!r}"
+        )
 if config.get("cn_exclude_registry_asns") != [45102, 58453, 132203, 134963, 136907, 396986]:
     raise SystemExit("test failed: cn_exclude_registry_asns must match reviewed overseas cloud ASNs")
 if "geoip-asn-ipv4" in ip_sources or "geoip-asn-ipv6" in ip_sources:

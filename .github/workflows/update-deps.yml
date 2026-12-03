@@ -60,7 +60,9 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git checkout -B automation/dependency-updates
           git add .github scripts/lib/common.sh
-          git diff --cached --quiet || git commit -m 'chore: bump compilers and actions'
+          # Suppress the duplicate pull_request Sync Rules run; validation runs
+          # via the explicit workflow_dispatch below, which ignores [skip ci].
+          git diff --cached --quiet || git commit -m 'chore: bump compilers and actions' -m '[skip ci]'
 
           # The 2026-10-12 and 2026-10-19 runs passed validation, then died here:
           # GITHUB_TOKEN can have contents:write and still be refused when the commit
@@ -110,7 +112,7 @@ jobs:
             if [ -n "$run_id" ]; then
               echo "watching validation run $run_id"
               gh run watch "$run_id" --exit-status
-              if ! gh pr merge automation/dependency-updates --squash --delete-branch; then
+              if ! gh pr merge automation/dependency-updates --squash --delete-branch --body ''; then
                 echo "::error::Validation passed but the pull request was not merged. Enable Settings → Actions → General → Allow GitHub Actions to create and approve pull requests, and allow this workflow to bypass branch protection if main is protected." >&2
                 gh pr view automation/dependency-updates --json url,mergeStateStatus,reviewDecision,statusCheckRollup >&2 || true
                 exit 1
