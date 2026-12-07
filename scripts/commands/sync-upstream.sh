@@ -31,7 +31,8 @@ cfg = json.load(open(sys.argv[1], encoding="utf-8"))
 for sec in ("domain", "ip"):
     for n, s in cfg[sec].items():
         for k in ("url", "parser", "trust"): print(f"{sec}.{n}.{k}\t{s[k]}")
-        for k in ("min_entries", "min_raw_bytes"): print(f"{sec}.{n}.{k}\t{s[\"health\"][k]}")
+        h = s["health"]
+        for k in ("min_entries", "min_raw_bytes"): print(f"{sec}.{n}.{k}\t{h[k]}")
 for g, asns in cfg.get("asn_groups", {}).items(): print(f"asn.{g}\t" + " ".join(map(str, asns)))
 print("cn.exclude_registry_asns\t" + ",".join(map(str, cfg.get("cn_exclude_registry_asns", []))))
 ' "$UPSTREAMS_CONFIG_FILE")
