@@ -1,220 +1,110 @@
 #!/usr/bin/env python3
-
 from __future__ import annotations
 
 import argparse
-import ipaddress
 import json
 from collections import defaultdict
 from pathlib import Path
 
-from domain_rules import (
-    capability_supports_domain_rule,
-    compact_domain_rules,
-    parse_classical_domain_file,
-)
-from ip_rules import parse_classical_ip_file
+from domain_rules import capability_supports_domain_rule, compact_domain_rules, parse_classical_domain_file
+from ip_rules import intervals_to_cidrs, merge_intervals, parse_classical_ip_intervals
 from platform_capabilities import load_platform_capabilities
 
 
-def domain_audit(root: Path) -> dict:
+def _count_pairs(owners: dict[object, list[str]]) -> dict[tuple[str, str], int]:
+    pairs: dict[tuple[str, str], int] = defaultdict(int)
+    for names in owners.values():
+        for i, a in enumerate(names):
+            for b in names[i + 1:]:
+                pairs[(a, b)] += 1
+    return pairs
+
+
+def domain_and_platform_audit(root: Path) -> tuple[dict, dict]:
+    caps = load_platform_capabilities().platforms
+    by_plat = {name: {"unsupported_rules": 0, "affected_lists": 0, "by_kind": {}} for name in caps}
     owners: dict[tuple[str, str], list[str]] = defaultdict(list)
-    lists: dict[str, int] = {}
-    rules_by_list: dict[str, set[tuple[str, str]]] = {}
-    internal: dict[str, int] = {}
+    suffix_owners: dict[str, list[str]] = defaultdict(list)
+    lists, rules_by_list, internal = {}, {}, {}
 
     for path in sorted(root.glob("*.list")):
         rules, errors = parse_classical_domain_file(path, allow_single_label_suffix=True)
-        if errors:
-            raise ValueError("\n".join(errors))
+        if errors: raise ValueError("\n".join(errors))
+        for plat, cap in caps.items():
+            counts: dict[str, int] = defaultdict(int)
+            for r in rules:
+                if not capability_supports_domain_rule(cap.domain, r.kind, r.value): counts[r.kind] += 1
+            if counts:
+                e = by_plat[plat]; e["affected_lists"] += 1; e["unsupported_rules"] += sum(counts.values())
+                for k, c in counts.items(): e["by_kind"][k] = e["by_kind"].get(k, 0) + c
         compacted, removed = compact_domain_rules(rules)
-        if removed:
-            internal[path.stem] = removed
-        keys = {(rule.kind, rule.value) for rule in compacted}
-        lists[path.stem] = len(keys)
-        rules_by_list[path.stem] = keys
-        for key in keys:
-            owners[key].append(path.stem)
+        if removed: internal[path.stem] = removed
+        keys = {(r.kind, r.value) for r in compacted}
+        lists[path.stem], rules_by_list[path.stem] = len(keys), keys
+        for k in keys:
+            owners[k].append(path.stem)
+            if k[0] == "DOMAIN-SUFFIX": suffix_owners[k[1]].append(path.stem)
 
-    pairs: dict[tuple[str, str], int] = defaultdict(int)
-    for names in owners.values():
-        for i, name_a in enumerate(names):
-            for name_b in names[i + 1:]:
-                pairs[(name_a, name_b)] += 1
-
-    top = [
-        {"left": name_a, "right": name_b, "exact_rules": count}
-        for (name_a, name_b), count in sorted(pairs.items(), key=lambda item: (-item[1], item[0]))[:100]
-    ]
-
-
+    pairs = _count_pairs(owners)
+    top = [{"left": a, "right": b, "exact_rules": c} for (a, b), c in sorted(pairs.items(), key=lambda x: (-x[1], x[0]))[:100]]
     covered_counts: dict[tuple[str, str], int] = defaultdict(int)
-    suffix_owner_cache: dict[str, list[str]] = {}
     for left, left_keys in rules_by_list.items():
-        for kind, value in left_keys:
-            covering = set(owners.get((kind, value), ()))
+        for kind, val in left_keys:
+            cov = set(owners.get((kind, val), ()))
             if kind in {"DOMAIN", "DOMAIN-SUFFIX"}:
-                labels = value.split(".")
-                for index in range(len(labels)):
-                    suffix = ".".join(labels[index:])
-                    cached = suffix_owner_cache.get(suffix)
-                    if cached is None:
-                        cached = owners.get(("DOMAIN-SUFFIX", suffix), ())
-                        suffix_owner_cache[suffix] = cached
-                    if cached:
-                        covering.update(cached)
-            covering.discard(left)
-            for right in covering:
-                covered_counts[(left, right)] += 1
+                if kind == "DOMAIN" and (so := suffix_owners.get(val)): cov.update(so)
+                idx = val.find(".")
+                while idx != -1:
+                    if so := suffix_owners.get(val[idx + 1:]): cov.update(so)
+                    idx = val.find(".", idx + 1)
+            cov.discard(left)
+            for right in cov: covered_counts[(left, right)] += 1
 
-    containments = []
-    for (left, right), covered in covered_counts.items():
-        if not covered:
-            continue
-        left_rules = rules_by_list[left]
-        exact = len(left_rules & rules_by_list[right])
-        containments.append(
-            {
-                "additional_semantic_rules": covered - exact,
-                "coverage_percent": round(covered * 100 / len(left_rules), 2),
-                "covered_rules": covered,
-                "exact_rules": exact,
-                "left": left,
-                "left_rules": len(left_rules),
-                "right": right,
-            }
-        )
-    containments.sort(
-        key=lambda item: (
-            -item["coverage_percent"],
-            -item["covered_rules"],
-            -item["additional_semantic_rules"],
-            item["left"],
-            item["right"],
-        )
+    containments = sorted(
+        [{
+            "additional_semantic_rules": cov - (ex := pairs.get((l, r), 0) or pairs.get((r, l), 0)),
+            "coverage_percent": round(cov * 100 / lists[l], 2), "covered_rules": cov, "exact_rules": ex,
+            "left": l, "left_rules": lists[l], "right": r,
+        } for (l, r), cov in covered_counts.items()],
+        key=lambda x: (-x["coverage_percent"], -x["covered_rules"], -x["additional_semantic_rules"], x["left"], x["right"]),
     )
-    identical_groups: dict[frozenset[tuple[str, str]], list[str]] = defaultdict(list)
-    for name, rules in rules_by_list.items():
-        identical_groups[frozenset(rules)].append(name)
-    identical = [
-        {"lists": sorted(names), "rules": len(rules)}
-        for rules, names in identical_groups.items()
-        if len(names) > 1
-    ]
-    identical.sort(key=lambda item: (-item["rules"], item["lists"]))
+    ident_groups: dict[frozenset[tuple[str, str]], list[str]] = defaultdict(list)
+    for name, keys in rules_by_list.items(): ident_groups[frozenset(keys)].append(name)
+    identical = sorted([{"lists": sorted(ns), "rules": len(ks)} for ks, ns in ident_groups.items() if len(ns) > 1], key=lambda x: (-x["rules"], x["lists"]))
     return {
-        "full_semantic_containment_pairs": sum(
-            item["covered_rules"] == item["left_rules"] for item in containments
-        ),
-        "identical_rule_sets": identical,
-        "lists": len(lists),
-        "rules": sum(lists.values()),
-        "semantic_containment_pairs": len(containments),
-        "internal_redundancy": internal,
-        "top_exact_overlaps": top,
-        "top_semantic_containments": containments[:100],
-    }
+        "full_semantic_containment_pairs": sum(x["covered_rules"] == x["left_rules"] for x in containments),
+        "identical_rule_sets": identical, "lists": len(lists), "rules": sum(lists.values()),
+        "semantic_containment_pairs": len(containments), "internal_redundancy": internal,
+        "top_exact_overlaps": top, "top_semantic_containments": containments[:100],
+    }, by_plat
 
 
 def ip_audit(root: Path) -> dict:
-    lists: dict[str, int] = {}
-    internal: dict[str, int] = {}
-    owners: dict[str, list[str]] = defaultdict(list)
-
+    lists, internal, owners = {}, {}, defaultdict(list)
     for path in sorted(root.glob("*.list")):
-        rules, errors = parse_classical_ip_file(path, require_canonical=True)
-        if errors:
-            raise ValueError("\n".join(errors))
-        values = [ipaddress.ip_network(rule.value) for rule in rules]
-        compact: list[ipaddress._BaseNetwork] = []
-        for version in (4, 6):
-            compact.extend(ipaddress.collapse_addresses(n for n in values if n.version == version))
-        if len(values) != len(compact):
-            internal[path.stem] = len(values) - len(compact)
-        keys = {str(network) for network in compact}
-        lists[path.stem] = len(keys)
-        for key in keys:
-            owners[key].append(path.stem)
-
-    pairs: dict[tuple[str, str], int] = defaultdict(int)
-    for names in owners.values():
-        for i, name_a in enumerate(names):
-            for name_b in names[i + 1:]:
-                pairs[(name_a, name_b)] += 1
-
-    top = [
-        {"left": name_a, "right": name_b, "exact_prefixes": count}
-        for (name_a, name_b), count in sorted(pairs.items(), key=lambda item: (-item[1], item[0]))[:100]
-    ]
-    return {
-        "lists": len(lists),
-        "prefixes": sum(lists.values()),
-        "internal_redundancy": internal,
-        "top_exact_overlaps": top,
-    }
-
-
-def platform_loss_audit(root: Path) -> dict:
-    capabilities = load_platform_capabilities().platforms
-    by_platform: dict[str, dict] = {
-        name: {"unsupported_rules": 0, "affected_lists": 0, "by_kind": {}}
-        for name in capabilities
-    }
-
-    for path in sorted((root / "domain").glob("*.list")):
-        rules, errors = parse_classical_domain_file(path, allow_single_label_suffix=True)
-        if errors:
-            raise ValueError("\n".join(errors))
-        for platform, capability in capabilities.items():
-            counts: dict[str, int] = defaultdict(int)
-            for rule in rules:
-                if not capability_supports_domain_rule(capability.domain, rule.kind, rule.value):
-                    counts[rule.kind] += 1
-            if counts:
-                entry = by_platform[platform]
-                entry["affected_lists"] += 1
-                entry["unsupported_rules"] += sum(counts.values())
-                for kind, count in counts.items():
-                    entry["by_kind"][kind] = entry["by_kind"].get(kind, 0) + count
-
-    return by_platform
+        rows, errors = parse_classical_ip_intervals(path, require_canonical=True)
+        if errors: raise ValueError("\n".join(errors))
+        v4, v6 = [(s, e) for _, v, s, e, _, _ in rows if v == 4], [(s, e) for _, v, s, e, _, _ in rows if v == 6]
+        compact = intervals_to_cidrs(merge_intervals(v4), 4) + intervals_to_cidrs(merge_intervals(v6), 6)
+        if len(rows) != len(compact): internal[path.stem] = len(rows) - len(compact)
+        keys = set(compact); lists[path.stem] = len(keys)
+        for k in keys: owners[k].append(path.stem)
+    pairs = _count_pairs(owners)
+    top = [{"left": a, "right": b, "exact_prefixes": c} for (a, b), c in sorted(pairs.items(), key=lambda x: (-x[1], x[0]))[:100]]
+    return {"lists": len(lists), "prefixes": sum(lists.values()), "internal_redundancy": internal, "top_exact_overlaps": top}
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Audit canonical rule-set redundancy and cross-list overlap.")
-    parser.add_argument("canonical_root")
-    parser.add_argument("--output", required=True)
-    parser.add_argument("--fail-internal", action="store_true")
-    args = parser.parse_args()
-
+    p = argparse.ArgumentParser(description="Audit canonical rule-set redundancy and cross-list overlap.")
+    p.add_argument("canonical_root"); p.add_argument("--output", required=True); p.add_argument("--fail-internal", action="store_true")
+    args = p.parse_args()
     root = Path(args.canonical_root)
-    result = {
-        "schema_version": 2,
-        "domain": domain_audit(root / "domain"),
-        "ip": ip_audit(root / "ip"),
-        "platform_conversion_losses": platform_loss_audit(root),
-    }
-
-    output = Path(args.output)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(
-        json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-
-    domain_internal = sum(result["domain"]["internal_redundancy"].values())
-    ip_internal = sum(result["ip"]["internal_redundancy"].values())
-    print(
-        f"overlap audit: domain_lists={result['domain']['lists']} "
-        f"ip_lists={result['ip']['lists']} "
-        f"domain_internal={domain_internal} ip_internal={ip_internal} "
-        f"domain_full_containments={result['domain']['full_semantic_containment_pairs']} "
-        f"domain_identical_groups={len(result['domain']['identical_rule_sets'])}"
-    )
-
-    if args.fail_internal and (result["domain"]["internal_redundancy"] or result["ip"]["internal_redundancy"]):
-        return 1
-    return 0
+    dom, plat = domain_and_platform_audit(root / "domain")
+    result = {"schema_version": 2, "domain": dom, "ip": ip_audit(root / "ip"), "platform_conversion_losses": plat}
+    out = Path(args.output); out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"overlap audit: domain_lists={dom['lists']} ip_lists={result['ip']['lists']} domain_internal={sum(dom['internal_redundancy'].values())} ip_internal={sum(result['ip']['internal_redundancy'].values())} domain_full_containments={dom['full_semantic_containment_pairs']} domain_identical_groups={len(dom['identical_rule_sets'])}")
+    return 1 if args.fail_internal and (dom["internal_redundancy"] or result["ip"]["internal_redundancy"]) else 0
 
 
 if __name__ == "__main__":

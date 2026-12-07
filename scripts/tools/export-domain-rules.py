@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-
 from __future__ import annotations
 
 import argparse
@@ -7,1000 +6,279 @@ import json
 import os
 import shutil
 import sys
-from dataclasses import dataclass
 from pathlib import Path
 
+from domain_publish_policy import GEO_CN, GEO_NOT_CN, PublishPolicy, load_publish_policy
 from domain_rules import (
-    GEOGRAPHIC_BASE_EXCLUDED_ATTRS,
-    UNWANTED_DLC_ATTRS,
-    ParsedDomainRule,
-    capability_supports_domain_rule,
-    compact_domain_rules,
-    domain_rule_is_covered,
-    domain_value_errors,
-    normalize_domain_value,
-    parse_classical_domain_file,
-    render_mihomo_domain_entry,
+    GEOGRAPHIC_BASE_EXCLUDED_ATTRS, UNWANTED_DLC_ATTRS, DlcInclude, DlcRule,
+    capability_supports_domain_rule, compact_domain_rules, has_suffix_ancestor,
+    load_dlc_tree, parse_classical_domain_file, render_mihomo_domain_entry, resolve_dlc_name,
 )
-from domain_publish_policy import (
-    GEO_CN,
-    GEO_NOT_CN,
-    PublishPolicy,
-    load_publish_policy,
-)
-from platform_capabilities import Capability, PlatformCapabilities, load_platform_capabilities
-
+from platform_capabilities import Capability, load_platform_capabilities
 
 ROOT = Path(__file__).resolve().parents[2]
-CAPABILITIES_FILE = ROOT / "config" / "domain-platform-capabilities.json"
+REGIONAL_ATTRS, PER_CATEGORY_CN_DERIVATIVES, ALWAYS_PUBLISHED = ("!cn", "cn"), {"apple", "google", "microsoft", "steam"}, {"cn", "private"}
+PLATFORMS = load_platform_capabilities(ROOT / "config" / "domain-platform-capabilities.json").platforms
+SURGE_MAP, QUANX_MAP, EGERN_MAP = PLATFORMS["surge"].domain.rule_mappings, PLATFORMS["quanx"].domain.rule_mappings, PLATFORMS["egern"].domain.rule_mappings
+SINGBOX_MAP, MIHOMO_MAP = PLATFORMS["sing-box"].domain.rule_mappings, PLATFORMS["mihomo"].domain.rule_mappings
 
+def _env_int(name: str, default: int) -> int:
+    val = os.environ.get(name)
+    if val is None: return default
+    try: return int(val)
+    except ValueError: raise SystemExit(f"invalid {name} environment value: {val!r}") from None
 
-RULE_KIND_MAP = {
-    "domain": "DOMAIN-SUFFIX",
-    "full": "DOMAIN",
-    "keyword": "DOMAIN-KEYWORD",
-    "regexp": "DOMAIN-REGEX",
-}
+MIHOMO_MRS_SKIP_WARN_PERCENT = _env_int("MIHOMO_MRS_SKIP_WARN_PERCENT", 30)
+SINGBOX_RULE_SET_VERSION = _env_int("SINGBOX_RULE_SET_VERSION", 4)
 
-RULE_KIND_ALIASES = {
-    "domain": "domain",
-    "domain-suffix": "domain",
-    "domain_suffix": "domain",
-    "suffix": "domain",
-    "full": "full",
-    "domain-full": "full",
-    "domain_full": "full",
-    "keyword": "keyword",
-    "domain-keyword": "keyword",
-    "domain_keyword": "keyword",
-    "regexp": "regexp",
-    "regex": "regexp",
-    "domain-regex": "regexp",
-    "domain_regex": "regexp",
-}
-
-REGIONAL_ATTRS = ("!cn", "cn")
-
-
-PER_CATEGORY_CN_DERIVATIVES = {"apple", "google", "microsoft", "steam"}
-
-
-PUBLISHED_ATTRS = REGIONAL_ATTRS
-ALWAYS_PUBLISHED_DLC_LISTS = {"cn", "private"}
-CAPABILITY_SCHEMA: PlatformCapabilities = load_platform_capabilities(CAPABILITIES_FILE)
-PLATFORM_CAPABILITIES = CAPABILITY_SCHEMA.platforms
-SURGE_KIND_MAP = PLATFORM_CAPABILITIES["surge"].domain.rule_mappings
-QUANX_KIND_MAP = PLATFORM_CAPABILITIES["quanx"].domain.rule_mappings
-EGERN_KIND_MAP = PLATFORM_CAPABILITIES["egern"].domain.rule_mappings
-SINGBOX_KIND_MAP = PLATFORM_CAPABILITIES["sing-box"].domain.rule_mappings
-MIHOMO_KIND_MAP = PLATFORM_CAPABILITIES["mihomo"].domain.rule_mappings
-SURGE_KIND_SET = set(SURGE_KIND_MAP)
-
-
-def env_int(name: str, default: int) -> int:
-    value = os.environ.get(name)
-    if value is None:
-        return default
-    try:
-        return int(value)
-    except ValueError:
-        raise SystemExit(f"invalid {name} environment value: {value!r}") from None
-
-
-MIHOMO_MRS_SKIP_WARN_PERCENT = env_int("MIHOMO_MRS_SKIP_WARN_PERCENT", 30)
-DEFAULT_SINGBOX_RULE_SET_VERSION = 4
-SINGBOX_RULE_SET_VERSION = env_int("SINGBOX_RULE_SET_VERSION", DEFAULT_SINGBOX_RULE_SET_VERSION)
-
-
-def count_unsupported_domain_rules(rules: list[Rule], capability: Capability) -> dict[str, int]:
+def _count_unsupported(rules: list[DlcRule], cap: Capability) -> dict[str, int]:
     skipped: dict[str, int] = {}
-    for rule in rules:
-        if not capability_supports_domain_rule(capability, rule.kind, rule.value):
-            skipped[rule.kind] = skipped.get(rule.kind, 0) + 1
+    for r in rules:
+        if not capability_supports_domain_rule(cap, r.kind, r.value): skipped[r.kind] = skipped.get(r.kind, 0) + 1
     return skipped
 
+def _add_batch_skips(totals: dict[str, dict[str, int]], affected: dict[str, set[str]], name: str, rules: list[DlcRule], plats: tuple[str, ...] | None = None) -> None:
+    for pname in plats or tuple(PLATFORMS):
+        if skipped := _count_unsupported(rules, PLATFORMS[pname].domain):
+            affected.setdefault(pname, set()).add(name)
+            b = totals.setdefault(pname, {})
+            for k, c in skipped.items(): b[k] = b.get(k, 0) + c
 
-def print_platform_skip_summary(name: str, rules: list[Rule], platform: str | None = None) -> None:
-    capabilities = (
-        {platform: PLATFORM_CAPABILITIES[platform]}
-        if platform is not None
-        else PLATFORM_CAPABILITIES
-    )
-    for platform_name, capability in capabilities.items():
-        skipped = count_unsupported_domain_rules(rules, capability.domain)
-        if skipped:
-            details = ", ".join(f"{kind}={count}" for kind, count in sorted(skipped.items()))
-            print(
-                f"domain summary: {name} skips unsupported rules for {platform_name}: {details}",
-                file=sys.stderr,
-            )
+def _print_batch_skips(totals: dict[str, dict[str, int]], affected: dict[str, set[str]]) -> None:
+    for pname in sorted(totals):
+        details = ", ".join(f"{k}={c}" for k, c in sorted(totals[pname].items()))
+        print(f"domain batch summary: {pname} skips unsupported rules in {len(affected[pname])} list(s): {details}", file=sys.stderr)
 
+def _collect_rules_and_attrs(rules: list[DlcRule]) -> tuple[list[DlcRule], dict[str, list[DlcRule]]]:
+    unique, by_attr, seen, seen_attr = [], {}, set(), {}
+    for r in rules:
+        key = (r.kind, r.value)
+        if key not in seen: seen.add(key); unique.append(r)
+        for attr in r.attrs:
+            aset = seen_attr.setdefault(attr, set())
+            if key not in aset: aset.add(key); by_attr.setdefault(attr, []).append(r)
+    return unique, by_attr
 
-def add_platform_skip_counts(
-    totals: dict[str, dict[str, int]],
-    affected: dict[str, set[str]],
-    name: str,
-    rules: list[Rule],
-    platforms: tuple[str, ...] | None = None,
-) -> None:
-    for platform_name in platforms or tuple(PLATFORM_CAPABILITIES):
-        skipped = count_unsupported_domain_rules(rules, PLATFORM_CAPABILITIES[platform_name].domain)
-        if not skipped:
-            continue
-        affected.setdefault(platform_name, set()).add(name)
-        platform_totals = totals.setdefault(platform_name, {})
-        for kind, count in skipped.items():
-            platform_totals[kind] = platform_totals.get(kind, 0) + count
+def _regional_suffix(name: str) -> str | None:
+    return "cn" if name == "cn" else next((s for s in REGIONAL_ATTRS if name.endswith(f"-{s}")), None)
 
+def _regional_base(name: str) -> str | None:
+    s = _regional_suffix(name)
+    return None if (not s or name == s) else name[: -(len(s) + 1)]
 
-def print_platform_batch_skip_summary(
-    totals: dict[str, dict[str, int]], affected: dict[str, set[str]]
-) -> None:
-    for platform_name in sorted(totals):
-        details = ", ".join(
-            f"{kind}={count}" for kind, count in sorted(totals[platform_name].items())
-        )
-        print(
-            f"domain batch summary: {platform_name} skips unsupported rules in "
-            f"{len(affected[platform_name])} list(s): {details}",
-            file=sys.stderr,
-        )
-
-
-def print_mihomo_mrs_skip_summary(input_file: Path, rules: list[Rule]) -> None:
-    skipped = count_unsupported_domain_rules(rules, PLATFORM_CAPABILITIES["mihomo"].domain)
-    if skipped:
-        details = ", ".join(f"{kind}={count}" for kind, count in sorted(skipped.items()))
-        skipped_total = sum(skipped.values())
-        total = len(rules)
-        skipped_percent = skipped_total * 100 // total if total else 0
-        print(f"mihomo mrs summary: {input_file.name} skips unsupported rules: {details}", file=sys.stderr)
-        if skipped_percent > MIHOMO_MRS_SKIP_WARN_PERCENT:
-            print(
-                f"mihomo mrs warning: {input_file.name} skips {skipped_percent}% unsupported rules "
-                f"(threshold {MIHOMO_MRS_SKIP_WARN_PERCENT}%)",
-                file=sys.stderr,
-            )
-
-
-@dataclass(frozen=True)
-class Rule:
-    kind: str
-    value: str
-    attrs: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class Include:
-    target: str
-    filters: tuple[str, ...]
-
-
-def strip_comment(line: str) -> str:
-    return line.split("#", 1)[0].strip()
-
-
-def parse_rule_token(token: str) -> tuple[str, str]:
-    if ":" in token:
-        prefix, value = token.split(":", 1)
-        kind = RULE_KIND_ALIASES.get(prefix.lower())
-        if kind:
-            return kind, value
-        raise ValueError(f"unsupported rule prefix: {prefix}")
-    return "domain", token
-
-
-def normalize_rule_value(kind: str, value: str) -> str:
-    mapped = {
-        "domain": "DOMAIN-SUFFIX",
-        "full": "DOMAIN",
-        "keyword": "DOMAIN-KEYWORD",
-    }.get(kind)
-    if mapped:
-        return normalize_domain_value(mapped, value)
-    return value.strip()
-
-
-def parse_data_file(path: Path) -> tuple[list[Rule], list[Include], list[tuple[str, Rule]]]:
-    rules: list[Rule] = []
-    includes: list[Include] = []
-    affiliations: list[tuple[str, Rule]] = []
-
-    with path.open("r", encoding="utf-8") as fh:
-        for line_no, raw_line in enumerate(fh, start=1):
-            line = strip_comment(raw_line)
-            if not line:
-                continue
-
-            head, _, tail_text = line.partition(" ")
-            tail_tokens = tail_text.split() if tail_text else []
-            attrs: list[str] = []
-            affiliate_targets: list[str] = []
-            for token in tail_tokens:
-                if token.startswith("@") and len(token) > 1:
-                    attrs.append(token[1:])
-                elif token.startswith("&") and len(token) > 1:
-                    affiliate_targets.append(token[1:])
-                else:
-                    raise ValueError(f"{path}:{line_no} unsupported trailing token: {token}")
-
-            if head.startswith("include:"):
-                includes.append(Include(head.split(":", 1)[1], tuple(attrs)))
-                continue
-
-            try:
-                kind, value = parse_rule_token(head)
-            except ValueError as exc:
-                raise ValueError(f"{path}:{line_no} {exc}") from exc
-            value = normalize_rule_value(kind, value)
-            canonical_kind = RULE_KIND_MAP[kind]
-            validation_errors = domain_value_errors(
-                canonical_kind,
-                value,
-                require_canonical=False,
-                allow_single_label_suffix=True,
-            )
-            if validation_errors:
-                raise ValueError(f"{path}:{line_no} {validation_errors[0]}")
-            rule = Rule(kind=canonical_kind, value=value, attrs=tuple(attrs))
-            rules.append(rule)
-
-            for target in affiliate_targets:
-
-
-                affiliations.append((target, rule))
-
-    return rules, includes, affiliations
-
-
-def include_matches(rule: Rule, filters: tuple[str, ...]) -> bool:
-    attrs = set(rule.attrs)
-    for item in filters:
-        if item.startswith("-"):
-            if item[1:] in attrs:
-                return False
-            continue
-        if item not in attrs:
-            return False
-    return True
-
-
-def render_rule(rule: Rule) -> str:
-    return f"{rule.kind},{rule.value}"
-
-
-def compact_rules(rules: list[Rule]) -> tuple[list[Rule], int]:
-
-    first_by_key: dict[tuple[str, str], Rule] = {}
-    for rule in rules:
-        first_by_key.setdefault((rule.kind, rule.value), rule)
-    parsed = [
-        ParsedDomainRule(rule.kind, rule.value, index)
-        for index, rule in enumerate(rules)
-    ]
-    compacted, removed = compact_domain_rules(parsed)
-    return [first_by_key[(rule.kind, rule.value)] for rule in compacted], removed
-
-
-@dataclass(frozen=True)
-class RuleSetOutput:
-    rules: list[Rule]
-    rules_by_attr: dict[str, list[Rule]]
-
-
-def collect_rule_set_output(rules: list[Rule]) -> RuleSetOutput:
-    unique_rules: list[Rule] = []
-    rules_by_attr: dict[str, list[Rule]] = {}
-    seen_rules: set[tuple[str, str]] = set()
-    seen_by_attr: dict[str, set[tuple[str, str]]] = {}
-
-    for rule in rules:
-        key = (rule.kind, rule.value)
-        if key not in seen_rules:
-            seen_rules.add(key)
-            unique_rules.append(rule)
-
-        for attr in rule.attrs:
-            attr_seen = seen_by_attr.setdefault(attr, set())
-            if key in attr_seen:
-                continue
-            attr_seen.add(key)
-            rules_by_attr.setdefault(attr, []).append(rule)
-
-    return RuleSetOutput(unique_rules, rules_by_attr)
-
-
-def filter_base_rule_set(name: str, rules: list[Rule]) -> list[Rule]:
-    excluded_attrs = GEOGRAPHIC_BASE_EXCLUDED_ATTRS.get(name)
-    if not excluded_attrs:
-        return rules
-    return [rule for rule in rules if excluded_attrs.isdisjoint(rule.attrs)]
-
-
-def regional_suffix_for_rule_set_name(name: str) -> str | None:
-    if name == "cn":
-        return "cn"
-    for suffix in REGIONAL_ATTRS:
-        if name.endswith(f"-{suffix}"):
-            return suffix
-    return None
-
-
-def regional_base_for_rule_set_name(name: str) -> str | None:
-    suffix = regional_suffix_for_rule_set_name(name)
-    if not suffix or name == suffix:
-        return None
-    return name[: -(len(suffix) + 1)]
-
-
-def split_attr_rule_set_name(name: str) -> tuple[str, str] | None:
-    if name.count("@") != 1:
-        return None
-    base, separator, attr = name.partition("@")
-    if not separator or not base or not attr:
-        return None
-    return base, attr
-
-
-def is_redundant_attr_rule_set_name(base: str, attr: str) -> bool:
-    return regional_suffix_for_rule_set_name(base) == attr
-
-
-def classify_rule_set_name(name: str) -> dict[str, str]:
-    attr_parts = split_attr_rule_set_name(name)
-    if attr_parts:
-        base, attr = attr_parts
-        base_region_suffix = regional_suffix_for_rule_set_name(base)
-        classification = {
-            "kind": "attr",
-            "base": base,
-            "attr": attr,
-            "base_kind": "regional" if base_region_suffix else "base",
-        }
-        if base_region_suffix:
-            classification["base_region_suffix"] = base_region_suffix
-            base_region_base = regional_base_for_rule_set_name(base)
-            if base_region_base:
-                classification["base_region_base"] = base_region_base
-        return classification
-    region_suffix = regional_suffix_for_rule_set_name(name)
-    if region_suffix:
-        classification = {"kind": "regional", "region_suffix": region_suffix}
-        region_base = regional_base_for_rule_set_name(name)
-        if region_base:
-            classification["region_base"] = region_base
-        return classification
+def _classify_name(name: str) -> dict[str, str]:
+    if name.count("@") == 1:
+        base, _, attr = name.partition("@")
+        if base and attr:
+            bs = _regional_suffix(base)
+            info = {"kind": "attr", "base": base, "attr": attr, "base_kind": "regional" if bs else "base"}
+            if bs:
+                info["base_region_suffix"] = bs
+                if bb := _regional_base(base): info["base_region_base"] = bb
+            return info
+    if rs := _regional_suffix(name):
+        info = {"kind": "regional", "region_suffix": rs}
+        if rb := _regional_base(name): info["region_base"] = rb
+        return info
     return {"kind": "base"}
 
+def _parse_classical(input_file: Path) -> list[DlcRule]:
+    parsed, errors = parse_classical_domain_file(input_file, require_canonical=True, allow_single_label_suffix=True)
+    if errors: raise ValueError("\n".join(errors))
+    return [DlcRule(r.kind, r.value, frozenset()) for r in parsed]
 
-def region_pairs_for_rule_set_names(names: set[str]) -> dict[str, list[str]]:
-    pairs: dict[str, set[str]] = {}
-    for name in names:
-        region_suffix = regional_suffix_for_rule_set_name(name)
-        region_base = regional_base_for_rule_set_name(name)
-        if not region_suffix or not region_base:
-            continue
-        pairs.setdefault(region_base, set()).add(region_suffix)
-    return {base: sorted(suffixes) for base, suffixes in sorted(pairs.items())}
-
-
-def parse_classical_domain_rules(input_file: Path) -> list[Rule]:
-    parsed, errors = parse_classical_domain_file(
-        input_file,
-        require_canonical=True,
-        allow_single_label_suffix=True,
-    )
-    if errors:
-        raise ValueError("\n".join(errors))
-    return [Rule(kind=rule.kind, value=rule.value, attrs=tuple()) for rule in parsed]
-
-
-def write_text_lines(lines: list[str], output_file: Path) -> None:
-
-
-    if not lines:
-        print(f"warning: skipping empty artifact output: {output_file}", file=sys.stderr)
-        return
+def _write_lines(lines: list[str], output_file: Path) -> None:
+    if not lines: print(f"warning: skipping empty artifact output: {output_file}", file=sys.stderr); return
     output_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
+def _egern_text(rules: list[DlcRule]) -> str:
+    secs, seen = {v: [] for v in EGERN_MAP.values()}, {v: set() for v in EGERN_MAP.values()}
+    for r in rules:
+        if (t := EGERN_MAP.get(r.kind)) and r.value not in seen[t]: seen[t].add(r.value); secs[t].append(r.value)
+    chunks = [f"{k}:\n" + "\n".join("  - '" + v.replace("'", "''") + "'" for v in secs[k]) for k in ("domain_set", "domain_suffix_set", "domain_keyword_set", "domain_regex_set") if secs[k]]
+    return ("\n\n".join(chunks) + "\n") if chunks else ""
 
-def write_normalized_classical_rules(input_file: Path, output_file: Path) -> None:
-    write_text_lines([render_rule(rule) for rule in parse_classical_domain_rules(input_file)], output_file)
-
-
-def build_surge_lines(rules: list[Rule]) -> list[str]:
-    return [
-        f"{SURGE_KIND_MAP[rule.kind]},{rule.value}"
-        for rule in rules
-        if rule.kind in SURGE_KIND_SET
-    ]
-
-
-def build_surge_list(input_file: Path, output_file: Path) -> None:
-    rules = parse_classical_domain_rules(input_file)
-    print_platform_skip_summary(input_file.stem, rules, "surge")
-    write_text_lines(build_surge_lines(rules), output_file)
-
-
-def build_quanx_lines(rules: list[Rule], policy_tag: str) -> list[str]:
-    return [
-        f"{QUANX_KIND_MAP[rule.kind]},{rule.value},{policy_tag}"
-        for rule in rules
-        if rule.kind in QUANX_KIND_MAP
-    ]
-
-
-def build_quanx_list(input_file: Path, output_file: Path, policy_tag: str) -> None:
-    rules = parse_classical_domain_rules(input_file)
-    print_platform_skip_summary(input_file.stem, rules, "quanx")
-    write_text_lines(build_quanx_lines(rules, policy_tag), output_file)
-
-
-def yaml_quote(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
-
-
-def build_egern_yaml_text(rules: list[Rule]) -> str:
-    sections: dict[str, list[str]] = {key: [] for key in EGERN_KIND_MAP.values()}
-    seen: dict[str, set[str]] = {key: set() for key in EGERN_KIND_MAP.values()}
-
-    for rule in rules:
-        target = EGERN_KIND_MAP.get(rule.kind)
-        if not target or rule.value in seen[target]:
-            continue
-        seen[target].add(rule.value)
-        sections[target].append(rule.value)
-
-    chunks: list[str] = []
-    for key in ("domain_set", "domain_suffix_set", "domain_keyword_set", "domain_regex_set"):
-        values = sections[key]
-        if not values:
-            continue
-        lines = [f"{key}:"]
-        lines.extend(f"  - {yaml_quote(value)}" for value in values)
-        chunks.append("\n".join(lines))
-
-    if chunks:
-        return "\n\n".join(chunks) + "\n"
-    return ""
-
-
-def build_egern_yaml(input_file: Path, output_file: Path) -> None:
-    output_file.write_text(build_egern_yaml_text(parse_classical_domain_rules(input_file)), encoding="utf-8")
-
-
-def build_mihomo_lines(input_file: Path, rules: list[Rule], print_summary: bool = True) -> list[str]:
-    entries: list[str] = []
-    seen: set[str] = set()
-    if print_summary:
-        print_mihomo_mrs_skip_summary(input_file, rules)
-
-    unsupported_kinds = PLATFORM_CAPABILITIES["mihomo"].domain.unsupported_kinds
-    for rule in rules:
-        normalized = render_mihomo_domain_entry(
-            rule.kind, rule.value, MIHOMO_KIND_MAP, unsupported_kinds
-        )
-        if normalized is None or normalized in seen:
-            continue
-        seen.add(normalized)
-        entries.append(normalized)
-
+def _mihomo_lines(input_file: Path, rules: list[DlcRule], print_summary: bool = True) -> list[str]:
+    cap = PLATFORMS["mihomo"].domain
+    if print_summary and (skipped := _count_unsupported(rules, cap)):
+        details = ", ".join(f"{k}={v}" for k, v in sorted(skipped.items()))
+        pct = sum(skipped.values()) * 100 // len(rules) if rules else 0
+        print(f"mihomo mrs summary: {input_file.name} skips unsupported rules: {details}", file=sys.stderr)
+        if pct > MIHOMO_MRS_SKIP_WARN_PERCENT:
+            print(f"mihomo mrs warning: {input_file.name} skips {pct}% unsupported rules (threshold {MIHOMO_MRS_SKIP_WARN_PERCENT}%)", file=sys.stderr)
+    entries, seen = [], set()
+    for r in rules:
+        if (norm := render_mihomo_domain_entry(r.kind, r.value, MIHOMO_MAP, cap.unsupported_kinds)) is not None and norm not in seen:
+            seen.add(norm); entries.append(norm)
     return entries
 
+def _singbox_json_text(rules: list[DlcRule]) -> str:
+    payload, unsup = {}, PLATFORMS["sing-box"].domain.unsupported_kinds
+    for r in rules:
+        if r.kind not in unsup:
+            if (t := SINGBOX_MAP.get(r.kind)) is None: raise ValueError(f"unsupported sing-box domain mapping for {r.kind}")
+            payload.setdefault(t, []).append(r.value)
+    return json.dumps({"version": SINGBOX_RULE_SET_VERSION, "rules": [payload]}, ensure_ascii=False, separators=(",", ":"))
 
-def build_mihomo_text(input_file: Path, output_file: Path) -> None:
-    rules = parse_classical_domain_rules(input_file)
-    write_text_lines(build_mihomo_lines(input_file, rules), output_file)
-
-
-def reachable_rule_set_names(
-    include_rules: dict[str, list[Include]],
-    root: str,
-) -> set[str]:
-    seen: set[str] = set()
-    stack = [root]
+def _reachable(include_rules: dict[str, list[DlcInclude]], root: str) -> set[str]:
+    seen, stack = set(), [root]
     while stack:
-        name = stack.pop()
-        if name in seen:
-            continue
-        seen.add(name)
-        stack.extend(include.target for include in include_rules.get(name, []))
+        if (n := stack.pop()) not in seen: seen.add(n); stack.extend(i.target for i in include_rules.get(n, ()))
     return seen
 
+def _selected_names(all_names: set[str], include_rules: dict[str, list[DlcInclude]], policy: PublishPolicy | None) -> set[str]:
+    if policy is None: return all_names
+    if policy.geographic_roots - all_names: raise ValueError("publish policy geographic roots were removed or renamed upstream: " + ", ".join(sorted(policy.geographic_roots - all_names)))
+    if missing := sorted((policy.geolocation_not_cn | policy.geolocation_cn) - all_names): raise ValueError("publish policy geographic lists were removed or renamed upstream: " + ", ".join(missing))
+    not_cn_reach, cn_reach = _reachable(include_rules, GEO_NOT_CN), _reachable(include_rules, GEO_CN)
+    if policy.geolocation_not_cn - not_cn_reach: raise ValueError("publish policy geographic lists changed classification and are no longer reachable from geolocation-!cn: " + ", ".join(sorted(policy.geolocation_not_cn - not_cn_reach)))
+    if policy.geolocation_cn - cn_reach: raise ValueError("publish policy geographic lists changed classification and are no longer reachable from geolocation-cn: " + ", ".join(sorted(policy.geolocation_cn - cn_reach)))
+    if bad_s := [f"{lbl}=" + ",".join(sorted(s)) for lbl, s in (("removed/renamed", policy.standalone - all_names), ("now-geolocation-!cn", policy.standalone & not_cn_reach), ("now-geolocation-cn", policy.standalone & cn_reach)) if s]:
+        raise ValueError("publish policy standalone lists changed upstream classification: " + "; ".join(bad_s))
+    return set(policy.standalone) | policy.geolocation_not_cn | set(policy.geolocation_cn) | (all_names & ALWAYS_PUBLISHED) | policy.geographic_roots
 
-def selected_rule_set_names(
-    all_names: set[str],
-    include_rules: dict[str, list[Include]],
-    policy: PublishPolicy | None,
-) -> set[str]:
-    if policy is None:
-        return all_names
+def _is_covered(kind: str, val: str, exact: set[tuple[str, str]], suffixes: set[str]) -> bool:
+    return (kind, val) in exact or (kind in {"DOMAIN", "DOMAIN-SUFFIX"} and has_suffix_ancestor(val, suffixes, include_self=True))
 
-    common_not_cn = policy.geolocation_not_cn
-    common_cn = policy.geolocation_cn
-    geographic_roots = policy.geographic_roots
-    if sorted(geographic_roots - all_names):
-        raise ValueError(
-            "publish policy geographic roots were removed or renamed upstream: "
-            + ", ".join(sorted(geographic_roots - all_names))
-        )
+def _index_rules(rules: list[DlcRule]) -> tuple[set[tuple[str, str]], set[str]]:
+    return {(r.kind, r.value) for r in rules}, {r.value for r in rules if r.kind == "DOMAIN-SUFFIX"}
 
-    missing = sorted((common_not_cn | common_cn) - all_names)
-    if missing:
-        raise ValueError(
-            "publish policy geographic lists were removed or renamed upstream: "
-            + ", ".join(missing)
-        )
-    not_cn_reachable = reachable_rule_set_names(include_rules, GEO_NOT_CN)
-    invalid = sorted(common_not_cn - not_cn_reachable)
-    if invalid:
-        raise ValueError(
-            "publish policy geographic lists changed classification and are no longer "
-            "reachable from geolocation-!cn: "
-            + ", ".join(invalid)
-        )
+def export_lists(data_dir: Path, output_dir: Path, publish_policy: Path | None = None) -> None:
+    if not data_dir.is_dir(): raise ValueError(f"DLC data input must be a directory: {data_dir}")
+    direct, includes, affiliated = load_dlc_tree(data_dir)
+    if missing := sorted({i.target for incs in includes.values() for i in incs} - set(direct) - set(affiliated)):
+        raise ValueError("missing included DLC rule sets: " + ", ".join(missing))
+    cache: dict[str, list[DlcRule]] = {}
+    resolve = lambda n: resolve_dlc_name(direct, includes, affiliated, n, set(), cache, strict=True)[0]
+    all_raw = list(direct.values()) + list(affiliated.values())
+    unwanted = [r for rs in all_raw for r in rs if not UNWANTED_DLC_ATTRS.isdisjoint(r.attrs)]
+    if "category-ads-all" in direct or "category-ads-all" in affiliated: unwanted.extend(resolve("category-ads-all"))
+    unw_exact, unw_sfx = _index_rules(unwanted)
+    is_unwanted = lambda r: not UNWANTED_DLC_ATTRS.isdisjoint(r.attrs) or _is_covered(r.kind, r.value, unw_exact, unw_sfx)
+    strip_unwanted = lambda rs: [r for r in rs if not is_unwanted(r)]
+    filter_base = lambda n, rs: rs if not (ex := GEOGRAPHIC_BASE_EXCLUDED_ATTRS.get(n)) else [r for r in rs if ex.isdisjoint(r.attrs)]
 
-    cn_reachable = reachable_rule_set_names(include_rules, GEO_CN)
-    invalid_cn = sorted(common_cn - cn_reachable)
-    if invalid_cn:
-        raise ValueError(
-            "publish policy geographic lists changed classification and are no longer "
-            "reachable from geolocation-cn: "
-            + ", ".join(invalid_cn)
-        )
-
-    core = all_names & ALWAYS_PUBLISHED_DLC_LISTS
-    missing_standalone = sorted(policy.standalone - all_names)
-    moved_not_cn = sorted(policy.standalone & not_cn_reachable)
-    moved_cn = sorted(policy.standalone & cn_reachable)
-    if missing_standalone or moved_not_cn or moved_cn:
-        details = []
-        if missing_standalone:
-            details.append("removed/renamed=" + ",".join(missing_standalone))
-        if moved_not_cn:
-            details.append("now-geolocation-!cn=" + ",".join(moved_not_cn))
-        if moved_cn:
-            details.append("now-geolocation-cn=" + ",".join(moved_cn))
-        raise ValueError(
-            "publish policy standalone lists changed upstream classification: "
-            + "; ".join(details)
-        )
-    return set(policy.standalone) | common_not_cn | set(common_cn) | core | geographic_roots
-
-
-def export_data_dir_lists(
-    data_dir: Path,
-    output_dir: Path,
-    publish_policy: Path | None = None,
-) -> None:
-    direct_rules: dict[str, list[Rule]] = {}
-    include_rules: dict[str, list[Include]] = {}
-    affiliated_rules: dict[str, list[Rule]] = {}
-
-    for path in sorted(data_dir.iterdir(), key=lambda item: item.name):
-        if not path.is_file():
-            continue
-        rules, includes, affiliations = parse_data_file(path)
-        direct_rules[path.name] = rules
-        include_rules[path.name] = includes
-        for target, rule in affiliations:
-            affiliated_rules.setdefault(target, []).append(rule)
-
-    missing_includes = sorted(
-        {include.target for includes in include_rules.values() for include in includes}
-        - set(direct_rules)
-        - set(affiliated_rules)
-    )
-    if missing_includes:
-        raise ValueError("missing included DLC rule sets: " + ", ".join(missing_includes))
-
-    cache: dict[str, list[Rule]] = {}
-    visiting: set[str] = set()
-
-    def resolve(name: str) -> list[Rule]:
-        if name in cache:
-            return cache[name]
-        if name in visiting:
-            raise RuntimeError(f"cyclic include detected for {name}")
-
-        visiting.add(name)
-        combined: list[Rule] = []
-        combined.extend(direct_rules.get(name, []))
-        combined.extend(affiliated_rules.get(name, []))
-
-        for include in include_rules.get(name, []):
-            for rule in resolve(include.target):
-                if include_matches(rule, include.filters):
-                    combined.append(rule)
-
-        visiting.remove(name)
-        cache[name] = combined
-        return combined
-
-    unwanted_rules: list[Rule] = [
-        rule
-        for rules in list(direct_rules.values()) + list(affiliated_rules.values())
-        for rule in rules
-        if not UNWANTED_DLC_ATTRS.isdisjoint(rule.attrs)
-    ]
-    if "category-ads-all" in direct_rules or "category-ads-all" in affiliated_rules:
-        unwanted_rules.extend(resolve("category-ads-all"))
-    unwanted_exact_keys = {(rule.kind, rule.value) for rule in unwanted_rules}
-    unwanted_domain_keys = {
-        (rule.kind, rule.value)
-        for rule in unwanted_rules
-        if rule.kind in {"DOMAIN", "DOMAIN-SUFFIX"}
-    }
-
-    def is_unwanted_rule(rule: Rule) -> bool:
-        if not UNWANTED_DLC_ATTRS.isdisjoint(rule.attrs):
-            return True
-        if (rule.kind, rule.value) in unwanted_exact_keys:
-            return True
-        return domain_rule_is_covered(rule.kind, rule.value, unwanted_domain_keys)
-
-    def strip_unwanted_rules(rules: list[Rule]) -> list[Rule]:
-        return [rule for rule in rules if not is_unwanted_rule(rule)]
-
-    global_cn: dict[tuple[str, str], Rule] = {}
-    global_not_cn: dict[tuple[str, str], Rule] = {}
-    for rules in list(direct_rules.values()) + list(affiliated_rules.values()):
-        for rule in rules:
-            if is_unwanted_rule(rule):
-                continue
-            if "cn" in rule.attrs:
-                global_cn.setdefault((rule.kind, rule.value), rule)
-            if "!cn" in rule.attrs:
-                global_not_cn.setdefault((rule.kind, rule.value), rule)
-    cn_base_keys = {
-        (rule.kind, rule.value)
-        for rule in filter_base_rule_set("cn", strip_unwanted_rules(resolve("cn")))
-    }
-    folded_cn = [
-        rule
-        for rule in global_cn.values()
-        if not domain_rule_is_covered(rule.kind, rule.value, cn_base_keys)
-    ]
+    global_cn, global_not_cn = {}, {}
+    for rs in all_raw:
+        for r in rs:
+            if r.attrs and not is_unwanted(r):
+                if "cn" in r.attrs: global_cn.setdefault((r.kind, r.value), r)
+                if "!cn" in r.attrs: global_not_cn.setdefault((r.kind, r.value), r)
+    cn_exact, cn_sfx = _index_rules(filter_base("cn", strip_unwanted(resolve("cn"))))
+    folded_cn = [r for r in global_cn.values() if not _is_covered(r.kind, r.value, cn_exact, cn_sfx)]
     folded_not_cn = list(global_not_cn.values())
-    geo_cn_base_keys = {
-        (rule.kind, rule.value)
-        for rule in filter_base_rule_set(GEO_CN, strip_unwanted_rules(resolve(GEO_CN)))
-    }
+    geo_cn_keys = {(r.kind, r.value) for r in filter_base(GEO_CN, strip_unwanted(resolve(GEO_CN)))}
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    all_names = set(direct_rules) | set(affiliated_rules)
+    all_names = set(direct) | set(affiliated)
     policy = load_publish_policy(publish_policy) if publish_policy else None
+    selected = _selected_names(all_names, includes, policy)
     if policy:
-        replacement_selected = selected_rule_set_names(all_names, include_rules, policy)
         for alias, target in policy.compatibility_replacements.items():
-            if alias not in all_names or target not in all_names:
-                raise ValueError(
-                    f"compatibility replacement references missing DLC list: {alias} -> {target}"
-                )
-            if alias in replacement_selected or target not in replacement_selected:
-                raise ValueError(
-                    "compatibility replacement must omit the alias and publish its "
-                    f"target: {alias} -> {target}"
-                )
-            target_keys = {
-                (rule.kind, rule.value)
-                for rule in collect_rule_set_output(strip_unwanted_rules(resolve(target))).rules
-            }
-            uncovered = [
-                rule
-                for rule in collect_rule_set_output(strip_unwanted_rules(resolve(alias))).rules
-                if not domain_rule_is_covered(rule.kind, rule.value, target_keys)
-            ]
-            if uncovered:
-                sample = ", ".join(render_rule(rule) for rule in uncovered[:5])
-                raise ValueError(
-                    f"compatibility replacement is no longer semantically safe: {alias} -> "
-                    f"{target}; uncovered={len(uncovered)} ({sample})"
-                )
-    selected = selected_rule_set_names(all_names, include_rules, policy)
-    output_renames = policy.output_renames if policy else {}
-    if output_renames:
-        collisions = sorted(set(output_renames.values()) & (selected - set(output_renames)))
-        if collisions:
-            raise ValueError(
-                "publish policy output_renames collides with selected lists: "
-                + ", ".join(collisions)
-            )
-    names = sorted(selected)
-    skip_totals: dict[str, dict[str, int]] = {}
-    skip_affected: dict[str, set[str]] = {}
+            if alias not in all_names or target not in all_names: raise ValueError(f"compatibility replacement references missing DLC list: {alias} -> {target}")
+            if alias in selected or target not in selected: raise ValueError(f"compatibility replacement must omit the alias and publish its target: {alias} -> {target}")
+            te, ts = _index_rules(_collect_rules_and_attrs(strip_unwanted(resolve(target)))[0])
+            if uncov := [r for r in _collect_rules_and_attrs(strip_unwanted(resolve(alias)))[0] if not _is_covered(r.kind, r.value, te, ts)]:
+                raise ValueError(f"compatibility replacement is no longer semantically safe: {alias} -> {target}; uncovered={len(uncov)} ({', '.join(f'{r.kind},{r.value}' for r in uncov[:5])})")
+    renames = policy.output_renames if policy else {}
+    if renames and (cols := sorted(set(renames.values()) & (selected - set(renames)))):
+        raise ValueError("publish policy output_renames collides with selected lists: " + ", ".join(cols))
 
-    def write_rule_set(name: str, rules: list[Rule]) -> None:
-        if not rules:
-            print(f"warning: skipping empty rule set: {name}", file=sys.stderr)
-            return
-        add_platform_skip_counts(skip_totals, skip_affected, name, rules)
-        compacted, _ = compact_rules(rules)
-        rendered = [render_rule(rule) for rule in compacted]
-        (output_dir / f"{name}.list").write_text("\n".join(rendered) + "\n", encoding="utf-8")
+    skip_totals, skip_affected = {}, {}
+    def write_set(out_name: str, rules: list[DlcRule]) -> None:
+        if not rules: print(f"warning: skipping empty rule set: {out_name}", file=sys.stderr); return
+        _add_batch_skips(skip_totals, skip_affected, out_name, rules)
+        (output_dir / f"{out_name}.list").write_text("\n".join(f"{r.kind},{r.value}" for r in compact_domain_rules(rules)[0]) + "\n", encoding="utf-8")
 
-    for name in names:
-        published_name = output_renames.get(name, name)
-        resolved_rules = strip_unwanted_rules(resolve(name))
+    for name in sorted(selected):
+        pub_name, resolved = renames.get(name, name), strip_unwanted(resolve(name))
+        if name == GEO_NOT_CN: resolved = resolved + folded_cn + folded_not_cn
+        unique_rules, by_attr = _collect_rules_and_attrs(resolved)
+        base_rules = filter_base(name, resolved)
+        if name == GEO_NOT_CN: base_rules = [r for r in base_rules if (r.kind, r.value) not in geo_cn_keys]
+        write_set(pub_name, unique_rules if base_rules is resolved else _collect_rules_and_attrs(base_rules)[0])
+        if name in PER_CATEGORY_CN_DERIVATIVES and by_attr.get("cn"): write_set(f"{pub_name}@cn", by_attr["cn"])
         if name == GEO_NOT_CN:
-            resolved_rules = resolved_rules + folded_cn + folded_not_cn
-        rule_set_output = collect_rule_set_output(resolved_rules)
-        base_rules = filter_base_rule_set(name, resolved_rules)
-        if name == GEO_NOT_CN:
-            base_rules = [
-                rule
-                for rule in base_rules
-                if (rule.kind, rule.value) not in geo_cn_base_keys
-            ]
-        base_output = (
-            rule_set_output
-            if base_rules is resolved_rules
-            else collect_rule_set_output(base_rules)
-        )
-        write_rule_set(published_name, base_output.rules)
+            for attr, arules in sorted(by_attr.items()):
+                if attr in REGIONAL_ATTRS and _regional_suffix(name) != attr:
+                    if attr == "cn": arules = [r for r in arules if not _is_covered(r.kind, r.value, cn_exact, cn_sfx)]
+                    write_set(f"{pub_name}@{attr}", arules)
+    _print_batch_skips(skip_totals, skip_affected)
 
-        if name in PER_CATEGORY_CN_DERIVATIVES:
-            cn_rules = rule_set_output.rules_by_attr.get("cn", [])
-            if cn_rules:
-                write_rule_set(f"{published_name}@cn", cn_rules)
-
-        if name == GEO_NOT_CN:
-            for attr, rules in sorted(rule_set_output.rules_by_attr.items()):
-                if attr in PUBLISHED_ATTRS and not is_redundant_attr_rule_set_name(name, attr):
-                    if attr == "cn":
-                        rules = [
-                            rule
-                            for rule in rules
-                            if not domain_rule_is_covered(rule.kind, rule.value, cn_base_keys)
-                        ]
-                    write_rule_set(f"{published_name}@{attr}", rules)
-
-    print_platform_batch_skip_summary(skip_totals, skip_affected)
-
-
-def export_lists(
-    input_path: Path,
-    output_dir: Path,
-    publish_policy: Path | None = None,
-) -> None:
-    if not input_path.is_dir():
-        raise ValueError(f"DLC data input must be a directory: {input_path}")
-    export_data_dir_lists(input_path, output_dir, publish_policy)
-
-
-def build_singbox_payload(rules: list[Rule]) -> dict[str, list[str]]:
-    payload: dict[str, list[str]] = {}
-    unsupported_kinds = PLATFORM_CAPABILITIES["sing-box"].domain.unsupported_kinds
-
-    for rule in rules:
-        kind = rule.kind
-        if kind in unsupported_kinds:
-            continue
-        target = SINGBOX_KIND_MAP.get(kind)
-        if target is None:
-            raise ValueError(f"unsupported sing-box domain mapping for {kind}")
-        payload.setdefault(target, []).append(rule.value)
-
-    return payload
-
-
-def build_singbox_json_text(rules: list[Rule]) -> str:
-    data = {"version": SINGBOX_RULE_SET_VERSION, "rules": [build_singbox_payload(rules)]}
-    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-
-
-def build_singbox_json(input_file: Path, output_file: Path) -> None:
-    output_file.write_text(
-        build_singbox_json_text(parse_classical_domain_rules(input_file)),
-        encoding="utf-8",
-    )
-
-
-def sorted_classical_rule_files(rule_dir: Path) -> list[Path]:
-    return sorted(rule_dir.glob("*.list"), key=lambda item: item.name)
-
-
-def domain_rule_manifest(rule_dir: Path) -> dict[str, object]:
-    lists: list[dict[str, object]] = []
-    by_kind: dict[str, int] = {}
-    by_attr: dict[str, int] = {}
-    by_region_suffix: dict[str, int] = {}
-    input_files = sorted_classical_rule_files(rule_dir)
-    names = {input_file.stem for input_file in input_files}
-    region_pairs = region_pairs_for_rule_set_names(names)
-
-    for input_file in input_files:
-        name = input_file.stem
-        rules = parse_classical_domain_rules(input_file)
-        entry = {
-            "name": name,
-            "file": input_file.name,
-            "rules": len(rules),
-        }
-        classification = classify_rule_set_name(name)
-        entry.update(classification)
-        region_base = classification.get("region_base")
-        if isinstance(region_base, str):
-            entry["region_siblings"] = region_pairs.get(region_base, [])
-        base_region_base = classification.get("base_region_base")
-        if isinstance(base_region_base, str):
-            entry["base_region_siblings"] = region_pairs.get(base_region_base, [])
-        lists.append(entry)
-
-        kind = str(classification["kind"])
-        by_kind[kind] = by_kind.get(kind, 0) + 1
-        attr = classification.get("attr")
-        if isinstance(attr, str):
-            by_attr[attr] = by_attr.get(attr, 0) + 1
-        region_suffix = classification.get("region_suffix")
-        if isinstance(region_suffix, str):
-            by_region_suffix[region_suffix] = by_region_suffix.get(region_suffix, 0) + 1
-
-    return {
-        "total": len(lists),
-        "by_kind": dict(sorted(by_kind.items())),
-        "by_attr": dict(sorted(by_attr.items())),
-        "by_region_suffix": dict(sorted(by_region_suffix.items())),
-        "region_pairs": region_pairs,
-        "lists": lists,
-    }
-
+def _reset_dirs(*dirs: Path) -> None:
+    for d in dirs:
+        try:
+            if d.exists(): shutil.rmtree(d)
+        except OSError as exc: raise SystemExit(f"failed to reset output directory {d}: {exc}") from exc
+        d.mkdir(parents=True, exist_ok=True)
 
 def write_domain_rule_manifest(rule_dir: Path, output_file: Path) -> None:
+    files = sorted(rule_dir.glob("*.list"), key=lambda p: p.name)
+    pairs: dict[str, set[str]] = {}
+    for f in files:
+        if (rs := _regional_suffix(f.stem)) and (rb := _regional_base(f.stem)): pairs.setdefault(rb, set()).add(rs)
+    rp = {b: sorted(s) for b, s in sorted(pairs.items())}
+    lists, by_kind, by_attr, by_rs = [], {}, {}, {}
+    for f in files:
+        c = _classify_name(f.stem)
+        e: dict[str, object] = {"name": f.stem, "file": f.name, "rules": len(_parse_classical(f)), **c}
+        if "region_base" in c: e["region_siblings"] = rp.get(c["region_base"], [])
+        if "base_region_base" in c: e["base_region_siblings"] = rp.get(c["base_region_base"], [])
+        lists.append(e)
+        by_kind[c["kind"]] = by_kind.get(c["kind"], 0) + 1
+        if "attr" in c: by_attr[c["attr"]] = by_attr.get(c["attr"], 0) + 1
+        if "region_suffix" in c: by_rs[c["region_suffix"]] = by_rs.get(c["region_suffix"], 0) + 1
     output_file.parent.mkdir(parents=True, exist_ok=True)
-    output_file.write_text(
-        json.dumps(domain_rule_manifest(rule_dir), ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-
-
-def reset_output_dirs(*dirs: Path) -> None:
-    for directory in dirs:
-        try:
-            if directory.exists():
-                shutil.rmtree(directory)
-        except OSError as exc:
-            raise SystemExit(f"failed to reset output directory {directory}: {exc}") from exc
-        directory.mkdir(parents=True, exist_ok=True)
-
-
-def render_text_platform_dirs(rule_dir: Path, surge_dir: Path, quanx_dir: Path, egern_dir: Path) -> None:
-    reset_output_dirs(surge_dir, quanx_dir, egern_dir)
-
-    for input_file in sorted_classical_rule_files(rule_dir):
-        base = input_file.stem
-        rules = parse_classical_domain_rules(input_file)
-
-        surge_lines = build_surge_lines(rules)
-        write_text_lines(surge_lines, surge_dir / f"{base}.list")
-
-        quanx_lines = build_quanx_lines(rules, base)
-        write_text_lines(quanx_lines, quanx_dir / f"{base}.list")
-
-        egern_text = build_egern_yaml_text(rules)
-        if egern_text:
-            (egern_dir / f"{base}.yaml").write_text(egern_text, encoding="utf-8")
-
-
-def build_binary_input_dir(rule_dir: Path, output_dir: Path) -> None:
-    reset_output_dirs(output_dir)
-    skip_totals: dict[str, dict[str, int]] = {}
-    skip_affected: dict[str, set[str]] = {}
-
-    for input_file in sorted_classical_rule_files(rule_dir):
-        base = input_file.stem
-        rules = parse_classical_domain_rules(input_file)
-        (output_dir / f"{base}.json").write_text(
-            build_singbox_json_text(rules),
-            encoding="utf-8",
-        )
-        add_platform_skip_counts(skip_totals, skip_affected, base, rules, ("mihomo",))
-        write_text_lines(
-            build_mihomo_lines(input_file, rules, print_summary=False),
-            output_dir / f"{base}.mihomo.txt",
-        )
-    print_platform_batch_skip_summary(skip_totals, skip_affected)
-
-
-def trace_cli_invocation(command: str) -> None:
-    trace_file = os.environ.get("RULES_TRACE_DOMAIN_CLI_FILE")
-    if not trace_file:
-        return
-    Path(trace_file).parent.mkdir(parents=True, exist_ok=True)
-    with Path(trace_file).open("a", encoding="utf-8") as fh:
-        fh.write(f"{command}\n")
-
+    output_file.write_text(json.dumps({"total": len(lists), "by_kind": dict(sorted(by_kind.items())), "by_attr": dict(sorted(by_attr.items())), "by_region_suffix": dict(sorted(by_rs.items())), "region_pairs": rp, "lists": lists}, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    subparsers = parser.add_subparsers(dest="command", required=True)
-
-    export_parser = subparsers.add_parser("export")
-    export_parser.add_argument("data_dir")
-    export_parser.add_argument("output_dir")
-    export_parser.add_argument("--publish-policy")
-
-    normalize_parser = subparsers.add_parser("normalize-classical")
-    normalize_parser.add_argument("input_file")
-    normalize_parser.add_argument("output_file")
-
-    surge_parser = subparsers.add_parser("surge-list")
-    surge_parser.add_argument("input_file")
-    surge_parser.add_argument("output_file")
-
-    quanx_parser = subparsers.add_parser("quanx-list")
-    quanx_parser.add_argument("input_file")
-    quanx_parser.add_argument("output_file")
-    quanx_parser.add_argument("policy_tag")
-
-    egern_parser = subparsers.add_parser("egern-yaml")
-    egern_parser.add_argument("input_file")
-    egern_parser.add_argument("output_file")
-
-    mihomo_parser = subparsers.add_parser("mihomo-text")
-    mihomo_parser.add_argument("input_file")
-    mihomo_parser.add_argument("output_file")
-
-    singbox_parser = subparsers.add_parser("singbox-json")
-    singbox_parser.add_argument("input_file")
-    singbox_parser.add_argument("output_file")
-
-    text_dirs_parser = subparsers.add_parser("text-platform-dirs")
-    text_dirs_parser.add_argument("rule_dir")
-    text_dirs_parser.add_argument("surge_dir")
-    text_dirs_parser.add_argument("quanx_dir")
-    text_dirs_parser.add_argument("egern_dir")
-
-    binary_input_parser = subparsers.add_parser("binary-input-dir")
-    binary_input_parser.add_argument("rule_dir")
-    binary_input_parser.add_argument("output_dir")
-
-    manifest_parser = subparsers.add_parser("domain-rule-manifest")
-    manifest_parser.add_argument("rule_dir")
-    manifest_parser.add_argument("output_file")
-
-    args = parser.parse_args()
-    trace_cli_invocation(args.command)
-
-    handlers = {
-        "export": lambda: export_lists(
-            Path(args.data_dir),
-            Path(args.output_dir),
-            Path(args.publish_policy) if args.publish_policy else None,
-        ),
-        "normalize-classical": lambda: write_normalized_classical_rules(
-            Path(args.input_file), Path(args.output_file)
-        ),
-        "surge-list": lambda: build_surge_list(Path(args.input_file), Path(args.output_file)),
-        "quanx-list": lambda: build_quanx_list(
-            Path(args.input_file), Path(args.output_file), args.policy_tag
-        ),
-        "egern-yaml": lambda: build_egern_yaml(Path(args.input_file), Path(args.output_file)),
-        "mihomo-text": lambda: build_mihomo_text(Path(args.input_file), Path(args.output_file)),
-        "singbox-json": lambda: build_singbox_json(Path(args.input_file), Path(args.output_file)),
-        "text-platform-dirs": lambda: render_text_platform_dirs(
-            Path(args.rule_dir), Path(args.surge_dir),
-            Path(args.quanx_dir), Path(args.egern_dir),
-        ),
-        "binary-input-dir": lambda: build_binary_input_dir(
-            Path(args.rule_dir), Path(args.output_dir)
-        ),
-        "domain-rule-manifest": lambda: write_domain_rule_manifest(
-            Path(args.rule_dir), Path(args.output_file)
-        ),
-    }
-
-    handler = handlers.get(args.command)
-    if handler is None:
-        return 1
-
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers(dest="cmd", required=True)
+    for name, spec in (
+        ("export", ("data_dir", "output_dir", "--publish-policy")), ("normalize-classical", ("input_file", "output_file")),
+        ("surge-list", ("input_file", "output_file")), ("quanx-list", ("input_file", "output_file", "policy_tag")),
+        ("egern-yaml", ("input_file", "output_file")), ("mihomo-text", ("input_file", "output_file")),
+        ("singbox-json", ("input_file", "output_file")), ("text-platform-dirs", ("rule_dir", "surge_dir", "quanx_dir", "egern_dir")),
+        ("binary-input-dir", ("rule_dir", "output_dir")), ("domain-rule-manifest", ("rule_dir", "output_file")),
+    ):
+        sp = sub.add_parser(name)
+        for arg in spec: sp.add_argument(arg)
+    a = p.parse_args()
+    if trace := os.environ.get("RULES_TRACE_DOMAIN_CLI_FILE"):
+        Path(trace).parent.mkdir(parents=True, exist_ok=True)
+        with Path(trace).open("a", encoding="utf-8") as fh: fh.write(f"{a.cmd}\n")
     try:
-        handler()
+        if a.cmd == "export": export_lists(Path(a.data_dir), Path(a.output_dir), Path(a.publish_policy) if a.publish_policy else None)
+        elif a.cmd == "normalize-classical": _write_lines([f"{r.kind},{r.value}" for r in _parse_classical(Path(a.input_file))], Path(a.output_file))
+        elif a.cmd in {"surge-list", "quanx-list"}:
+            inp, plat = Path(a.input_file), "surge" if a.cmd == "surge-list" else "quanx"
+            rules = _parse_classical(inp)
+            if sk := _count_unsupported(rules, PLATFORMS[plat].domain):
+                print(f"domain summary: {inp.stem} skips unsupported rules for {plat}: {', '.join(f'{k}={v}' for k, v in sorted(sk.items()))}", file=sys.stderr)
+            _write_lines([f"{SURGE_MAP[r.kind]},{r.value}" for r in rules if r.kind in SURGE_MAP] if plat == "surge" else [f"{QUANX_MAP[r.kind]},{r.value},{a.policy_tag}" for r in rules if r.kind in QUANX_MAP], Path(a.output_file))
+        elif a.cmd == "egern-yaml": Path(a.output_file).write_text(_egern_text(_parse_classical(Path(a.input_file))), encoding="utf-8")
+        elif a.cmd == "mihomo-text": inp = Path(a.input_file); _write_lines(_mihomo_lines(inp, _parse_classical(inp)), Path(a.output_file))
+        elif a.cmd == "singbox-json": Path(a.output_file).write_text(_singbox_json_text(_parse_classical(Path(a.input_file))), encoding="utf-8")
+        elif a.cmd == "text-platform-dirs":
+            s_dir, q_dir, e_dir = Path(a.surge_dir), Path(a.quanx_dir), Path(a.egern_dir)
+            _reset_dirs(s_dir, q_dir, e_dir)
+            for f in sorted(Path(a.rule_dir).glob("*.list"), key=lambda x: x.name):
+                rules = _parse_classical(f)
+                _write_lines([f"{SURGE_MAP[r.kind]},{r.value}" for r in rules if r.kind in SURGE_MAP], s_dir / f"{f.stem}.list")
+                _write_lines([f"{QUANX_MAP[r.kind]},{r.value},{f.stem}" for r in rules if r.kind in QUANX_MAP], q_dir / f"{f.stem}.list")
+                if egern := _egern_text(rules): (e_dir / f"{f.stem}.yaml").write_text(egern, encoding="utf-8")
+        elif a.cmd == "binary-input-dir":
+            out_dir, totals, affected = Path(a.output_dir), {}, {}; _reset_dirs(out_dir)
+            for f in sorted(Path(a.rule_dir).glob("*.list"), key=lambda x: x.name):
+                rules = _parse_classical(f)
+                (out_dir / f"{f.stem}.json").write_text(_singbox_json_text(rules), encoding="utf-8")
+                _add_batch_skips(totals, affected, f.stem, rules, ("mihomo",))
+                _write_lines(_mihomo_lines(f, rules, print_summary=False), out_dir / f"{f.stem}.mihomo.txt")
+            _print_batch_skips(totals, affected)
+        else: write_domain_rule_manifest(Path(a.rule_dir), Path(a.output_file))
         return 0
     except Exception as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
-
+        print(str(exc), file=sys.stderr); return 1
 
 if __name__ == "__main__":
     raise SystemExit(main())

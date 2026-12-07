@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
-
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass
 from pathlib import Path
 
-
-SCHEMA_VERSION = 6
-GEO_CN = "geolocation-cn"
-GEO_NOT_CN = "geolocation-!cn"
+SCHEMA_VERSION, GEO_CN, GEO_NOT_CN = 6, "geolocation-cn", "geolocation-!cn"
+_FIELDS = {"schema_version", "geographic_roots", "geolocation_cn", "geolocation_not_cn", "standalone", "compatibility_replacements", "output_renames"}
 
 
 @dataclass(frozen=True)
@@ -22,123 +19,41 @@ class PublishPolicy:
     output_renames: dict[str, str]
 
 
-def _name_list(source: str, location: str, value: object) -> frozenset[str]:
-    if (
-        not isinstance(value, list)
-        or any(not isinstance(name, str) or not name for name in value)
-        or len(value) != len(set(value))
-    ):
-        raise ValueError(f"{source}: {location} must be a list of unique non-empty names")
-    if value != sorted(value):
-        raise ValueError(f"{source}: {location} must be sorted")
-    return frozenset(value)
+def _name_list(src: str, loc: str, val: object) -> frozenset[str]:
+    if not isinstance(val, list) or any(not isinstance(n, str) or not n for n in val) or len(val) != len(set(val)):
+        raise ValueError(f"{src}: {loc} must be a list of unique non-empty names")
+    if val != sorted(val): raise ValueError(f"{src}: {loc} must be sorted")
+    return frozenset(val)
+
+
+def _str_map(src: str, loc: str, val: object) -> dict[str, str]:
+    if not isinstance(val, dict) or any(not isinstance(k, str) or not k or not isinstance(v, str) or not v or k == v for k, v in val.items()):
+        raise ValueError(f"{src}: {loc} must map non-empty distinct names")
+    if list(val) != sorted(val): raise ValueError(f"{src}: {loc} must be sorted")
+    return dict(val)
 
 
 def parse_publish_policy(data: object, source: str = "publish policy") -> PublishPolicy:
-    if not isinstance(data, dict):
-        raise ValueError(f"{source}: top level must be an object")
-    expected = {
-        "schema_version",
-        "geographic_roots",
-        "geolocation_cn",
-        "geolocation_not_cn",
-        "standalone",
-        "compatibility_replacements",
-        "output_renames",
-    }
-    if set(data) != expected:
-        raise ValueError(f"{source}: expected exactly {', '.join(sorted(expected))}")
-    if data.get("schema_version") != SCHEMA_VERSION:
-        raise ValueError(f"{source}: schema_version must be {SCHEMA_VERSION}")
-
-    replacements = data["compatibility_replacements"]
-    if not isinstance(replacements, dict) or any(
-        not isinstance(name, str)
-        or not name
-        or not isinstance(target, str)
-        or not target
-        or name == target
-        for name, target in replacements.items()
-    ):
-        raise ValueError(
-            f"{source}: compatibility_replacements must map non-empty distinct names"
-        )
-    if list(replacements) != sorted(replacements):
-        raise ValueError(f"{source}: compatibility_replacements must be sorted")
-    chained = set(replacements) & set(replacements.values())
-    if chained:
-        raise ValueError(
-            f"{source}: compatibility replacements must not be chained: "
-            + ", ".join(sorted(chained))
-        )
-
+    if not isinstance(data, dict): raise ValueError(f"{source}: top level must be an object")
+    if set(data) != _FIELDS: raise ValueError(f"{source}: expected exactly {', '.join(sorted(_FIELDS))}")
+    if data["schema_version"] != SCHEMA_VERSION: raise ValueError(f"{source}: schema_version must be {SCHEMA_VERSION}")
+    repl = _str_map(source, "compatibility_replacements", data["compatibility_replacements"])
+    if chained := set(repl) & set(repl.values()):
+        raise ValueError(f"{source}: compatibility replacements must not be chained: {', '.join(sorted(chained))}")
     roots = _name_list(source, "geographic_roots", data["geographic_roots"])
-    if roots != {GEO_NOT_CN}:
-        raise ValueError(
-            f"{source}: geographic_roots must be exactly [{GEO_NOT_CN}] "
-            "(cn covers geolocation-cn/tld-cn)"
-        )
-
-    geo_cn = _name_list(source, "geolocation_cn", data["geolocation_cn"])
-    geo_not_cn = _name_list(source, "geolocation_not_cn", data["geolocation_not_cn"])
-    standalone = _name_list(source, "standalone", data["standalone"])
-
-    renames = data["output_renames"]
-    if not isinstance(renames, dict) or any(
-        not isinstance(src, str)
-        or not src
-        or not isinstance(dst, str)
-        or not dst
-        or src == dst
-        for src, dst in renames.items()
-    ):
-        raise ValueError(
-            f"{source}: output_renames must map non-empty distinct names"
-        )
-    if list(renames) != sorted(renames):
-        raise ValueError(f"{source}: output_renames must be sorted")
-    if len(set(renames.values())) != len(renames):
-        raise ValueError(f"{source}: output_renames targets must be unique")
-
-    reserved_targets = {".", "..", "cn", "private"} | set(roots)
+    if roots != {GEO_NOT_CN}: raise ValueError(f"{source}: geographic_roots must be exactly [{GEO_NOT_CN}] (cn covers geolocation-cn/tld-cn)")
+    geo_cn, geo_not_cn, standalone = _name_list(source, "geolocation_cn", data["geolocation_cn"]), _name_list(source, "geolocation_not_cn", data["geolocation_not_cn"]), _name_list(source, "standalone", data["standalone"])
+    renames = _str_map(source, "output_renames", data["output_renames"])
+    if len(set(renames.values())) != len(renames): raise ValueError(f"{source}: output_renames targets must be unique")
+    reserved = {".", "..", "cn", "private"} | set(roots)
     for dst in renames.values():
-        if (
-            dst in reserved_targets
-            or "/" in dst
-            or "\\" in dst
-            or "@" in dst
-            or "\x00" in dst
-            or any(ch.isspace() for ch in dst)
-        ):
+        if dst in reserved or any(c in dst for c in "/\\@\x00") or any(c.isspace() for c in dst):
             raise ValueError(f"{source}: invalid output_renames target name: {dst!r}")
-
-    publishable = geo_cn | geo_not_cn | standalone | roots
-    unpublished_sources = sorted(set(renames) - publishable)
-    if unpublished_sources:
-        raise ValueError(
-            f"{source}: output_renames references unpublished lists: "
-            + ", ".join(unpublished_sources)
-        )
-    unrenamed_published = publishable - set(renames)
-    collisions = sorted(set(renames.values()) & unrenamed_published)
-    if collisions:
-        raise ValueError(
-            f"{source}: output_renames targets collide with published lists: "
-            + ", ".join(collisions)
-        )
-
-    return PublishPolicy(
-        geographic_roots=roots,
-        geolocation_cn=geo_cn,
-        geolocation_not_cn=geo_not_cn,
-        standalone=standalone,
-        compatibility_replacements=dict(replacements),
-        output_renames=dict(renames),
-    )
+    pub = geo_cn | geo_not_cn | standalone | roots
+    if unpub := sorted(set(renames) - pub): raise ValueError(f"{source}: output_renames references unpublished lists: {', '.join(unpub)}")
+    if cols := sorted(set(renames.values()) & (pub - set(renames))): raise ValueError(f"{source}: output_renames targets collide with published lists: {', '.join(cols)}")
+    return PublishPolicy(roots, geo_cn, geo_not_cn, standalone, repl, renames)
 
 
 def load_publish_policy(path: Path) -> PublishPolicy:
-    return parse_publish_policy(
-        json.loads(path.read_text(encoding="utf-8")),
-        str(path),
-    )
+    return parse_publish_policy(json.loads(path.read_text(encoding="utf-8")), str(path))

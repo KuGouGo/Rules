@@ -133,7 +133,7 @@ for branch in "${BRANCHES[@]}"; do
     exit 1
   }
   tree_files="$(git --git-dir="$REMOTE" ls-tree -r --name-only "$branch")"
-  if grep -v -E '^(README\.md|domain/|ip/)' <<<"$tree_files" | grep -q .; then
+  if grep -q -v -E '^(README\.md|domain/|ip/)' <<<"$tree_files"; then
     echo "test failed: $branch publish tree contains unexpected files" >&2
     exit 1
   fi

@@ -12,129 +12,47 @@ ARTIFACT_ROOT="${RULES_ARTIFACT_ROOT:-$ROOT/.output}"
 SOURCE_SHA="${ARTIFACT_SOURCE_SHA:-$(git -C "$ROOT" rev-parse HEAD)}"
 CAPABILITY_REGISTRY="$(python3 "$ROOT/scripts/tools/platform_capabilities.py" shell-registry)"
 
-branch_readme() {
-  local branch="$1"
-  local template="$ROOT/templates/branch-readmes/${branch}.md"
-
-  if [ ! -f "$template" ]; then
-    echo "missing publish README template: $template" >&2
-    exit 1
-  fi
-
-  python3 "$ROOT/scripts/tools/render-branch-readme.py" \
-    --platform "$branch" \
-    --artifact-root "$ARTIFACT_ROOT" \
-    --template "$template" \
-    --output README.md
-}
-
 copy_artifacts() {
-  local src_dir="$1"
-  local dest_dir="$2"
-  local extensions_csv="$3"
-  local -a extensions=()
-  local extension file copied=0
-
-  IFS=',' read -r -a extensions <<< "$extensions_csv"
-
+  local src_dir="$1" dest_dir="$2" ext file copied=0
+  local -a exts=()
+  IFS=',' read -r -a exts <<< "$3"
   mkdir -p "$dest_dir"
   shopt -s nullglob
-  for extension in "${extensions[@]}"; do
-    for file in "$ARTIFACT_ROOT/$src_dir"/*."$extension"; do
-      cp "$file" "$dest_dir/"
-      copied=1
-    done
+  for ext in "${exts[@]}"; do
+    for file in "$ARTIFACT_ROOT/$src_dir"/*."$ext"; do cp "$file" "$dest_dir/"; copied=1; done
   done
   shopt -u nullglob
-
-  if [ "$copied" -eq 0 ]; then
-    echo "no supported artifacts found in $src_dir ($extensions_csv)" >&2
-    echo "hint: run the build pipeline first to populate .output before publishing" >&2
-    exit 1
-  fi
-}
-
-has_allowed_extension() {
-  local file="$1"
-  local extensions_csv="$2"
-  local -a extensions=()
-  local extension
-
-  IFS=',' read -r -a extensions <<< "$extensions_csv"
-  for extension in "${extensions[@]}"; do
-    [[ "$file" == *."$extension" ]] && return 0
-  done
-
-  return 1
+  if [ "$copied" -eq 0 ]; then echo "no supported artifacts found in $src_dir ($3)" >&2; exit 1; fi
 }
 
 assert_branch_layout() {
-  local domain_extensions="$1"
-  local ip_extensions="$2"
-  local file rel file_list
-  file_list="$(mktemp)"
-  find domain ip -type f -print0 > "$file_list"
-
-  [ -f "README.md" ] || {
-    echo "missing publish file: README.md" >&2
-    exit 1
-  }
+  if [ ! -f "README.md" ]; then echo "missing publish file: README.md" >&2; exit 1; fi
+  local file rel exts ext ok
+  local -a ext_arr=()
   while IFS= read -r -d '' file; do
     rel="${file#./}"
-    if [[ "$rel" == domain/* ]]; then
-      has_allowed_extension "$rel" "$domain_extensions" || {
-        echo "unexpected file in publish tree: $rel" >&2
-        exit 1
-      }
-      continue
-    fi
-    if [[ "$rel" == ip/* ]]; then
-      has_allowed_extension "$rel" "$ip_extensions" || {
-        echo "unexpected file in publish tree: $rel" >&2
-        exit 1
-      }
-      continue
-    fi
-    echo "unexpected file in publish tree: $rel" >&2
-    exit 1
-  done < "$file_list"
-  rm -f "$file_list"
+    if [[ "$rel" == domain/* ]]; then exts="$1"
+    elif [[ "$rel" == ip/* ]]; then exts="$2"
+    else echo "unexpected file in publish tree: $rel" >&2; exit 1; fi
+    ok=0; IFS=',' read -r -a ext_arr <<< "$exts"
+    for ext in "${ext_arr[@]}"; do if [[ "$rel" == *."$ext" ]]; then ok=1; break; fi; done
+    if [ "$ok" -eq 0 ]; then echo "unexpected file in publish tree: $rel" >&2; exit 1; fi
+  done < <(find domain ip -type f -print0)
 }
 
-cleanup_tempdir() {
-  local tempdir="$1"
-  [ -n "$tempdir" ] && rm -rf "$tempdir"
-}
-
-reset_publish_worktree() {
-  local branch="$1"
+prepare_branch() {
+  local branch="$1" domain_dir="$2" ip_dir="$3" dom_ext="$4" ip_ext="$5"
+  local template="$ROOT/templates/branch-readmes/${branch}.md" local_tree remote_tree remote_commit commit
+  if [ ! -f "$template" ]; then echo "missing publish README template: $template" >&2; exit 1; fi
 
   git checkout --orphan "$branch" >/dev/null 2>&1
   git rm -rf . >/dev/null 2>&1 || true
   find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-}
 
-queue_publish_ref() {
-  local branch="$1"
-  local commit="$2"
-  local remote_commit="$3"
-
-  printf '%s\t%s\t%s\n' "$branch" "$commit" "$remote_commit" >> "$PUBLISH_QUEUE_FILE"
-}
-
-prepare_branch() {
-  local branch="$1"
-  local domain_dir="$2"
-  local ip_dir="$3"
-  local domain_extensions="$4"
-  local ip_extensions="$5"
-  local local_tree remote_tree remote_commit commit
-
-  reset_publish_worktree "$branch"
-  copy_artifacts "$domain_dir" domain "$domain_extensions"
-  copy_artifacts "$ip_dir" ip "$ip_extensions"
-  branch_readme "$branch"
-  assert_branch_layout "$domain_extensions" "$ip_extensions"
+  copy_artifacts "$domain_dir" domain "$dom_ext"
+  copy_artifacts "$ip_dir" ip "$ip_ext"
+  python3 "$ROOT/scripts/tools/render-branch-readme.py" --platform "$branch" --artifact-root "$ARTIFACT_ROOT" --template "$template" --output README.md
+  assert_branch_layout "$dom_ext" "$ip_ext"
 
   git add README.md domain ip
   local_tree="$(git write-tree)"
@@ -150,8 +68,7 @@ prepare_branch() {
 
   commit="$(git commit-tree "$local_tree" -m "chore: publish ${branch} artifacts [source ${SOURCE_SHA}]")"
   git update-ref "refs/heads/$branch" "$commit"
-  queue_publish_ref "$branch" "$commit" "$remote_commit"
-
+  printf '%s\t%s\t%s\n' "$branch" "$commit" "$remote_commit" >> "$PUBLISH_QUEUE_FILE"
   if [ "$DRY_RUN" = "1" ]; then
     echo "=== ${branch} publish dry-run ==="
     echo "domain files: $(find domain -maxdepth 1 -type f | wc -l | tr -d ' ')"
@@ -160,77 +77,46 @@ prepare_branch() {
 }
 
 publish_queued_refs() {
-  local remote_url branch commit remote_commit refspec
+  if [ "$DRY_RUN" = "1" ]; then return 0; fi
+  if [ "$PUBLISH_COHORT_CHANGED" -eq 0 ]; then echo "all publish branches unchanged, skip push"; return 0; fi
+  if [ ! -s "$PUBLISH_QUEUE_FILE" ]; then echo "publish cohort changed but no refs were prepared" >&2; return 1; fi
+
+  local remote_url branch commit remote_commit expected
   local -a refspecs=() leases=() names=()
-
-  if [ "$DRY_RUN" = "1" ]; then
-    return 0
-  fi
-
-  if [ "$PUBLISH_COHORT_CHANGED" -eq 0 ]; then
-    echo "all publish branches unchanged, skip push"
-    return 0
-  fi
-
-  if [ ! -s "$PUBLISH_QUEUE_FILE" ]; then
-    echo "publish cohort changed but no refs were prepared" >&2
-    return 1
-  fi
-
   remote_url="$(git -C "$ROOT" remote get-url origin)"
   git remote add origin "$remote_url"
   if [[ "$remote_url" == https://github.com/* ]] && [ -n "${GITHUB_TOKEN:-}" ]; then
-    basic_token="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
-    git config "http.${remote_url}/.extraheader" "AUTHORIZATION: basic ${basic_token}"
+    git config "http.${remote_url}/.extraheader" "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
   fi
-
   git ls-remote --exit-code origin HEAD >/dev/null
 
   while IFS=$'\t' read -r branch commit remote_commit; do
-    [ -n "$branch" ] || continue
-    refspec="${commit}:refs/heads/${branch}"
-    if [ -n "$remote_commit" ]; then
-      lease="--force-with-lease=refs/heads/${branch}:${remote_commit}"
-    else
-      lease="--force-with-lease=refs/heads/${branch}:"
-    fi
-    refspecs+=("$refspec")
-    leases+=("$lease")
+    if [ -z "$branch" ]; then continue; fi
+    refspecs+=("${commit}:refs/heads/${branch}")
+    leases+=("--force-with-lease=refs/heads/${branch}:${remote_commit}")
     names+=("$branch")
   done < "$PUBLISH_QUEUE_FILE"
 
-  if [ "${#names[@]}" -ne "${#PUBLISH_BRANCH_NAMES[@]}" ]; then
-    echo "publish cohort incomplete: got ${#names[@]} branches (${names[*]:-none}), expected ${#PUBLISH_BRANCH_NAMES[@]} (${PUBLISH_BRANCH_NAMES[*]})" >&2
-    return 1
-  fi
+  if [ "${#names[@]}" -ne "${#PUBLISH_BRANCH_NAMES[@]}" ]; then echo "publish cohort incomplete" >&2; return 1; fi
   for expected in "${PUBLISH_BRANCH_NAMES[@]}"; do
-    case " ${names[*]} " in
-      *" $expected "*) ;;
-      *)
-        echo "publish cohort missing branch: $expected" >&2
-        return 1
-        ;;
-    esac
+    case " ${names[*]} " in *" $expected "*) ;; *) echo "publish cohort missing branch: $expected" >&2; return 1 ;; esac
   done
-
   echo "publishing branches atomically: ${names[*]}"
   git push --atomic "${leases[@]}" origin "${refspecs[@]}"
 }
 
 PUBLISH_TMPDIR="$(mktemp -d)"
 PUBLISH_QUEUE_FILE="$PUBLISH_TMPDIR/publish-queue.tsv"
-PUBLISH_WORKTREE="$PUBLISH_TMPDIR/worktree"
 PUBLISH_COHORT_CHANGED=0
-trap 'cleanup_tempdir "$PUBLISH_TMPDIR"' EXIT HUP INT TERM
+trap 'if [ -n "$PUBLISH_TMPDIR" ]; then rm -rf "$PUBLISH_TMPDIR"; fi' EXIT HUP INT TERM
 
-mkdir -p "$PUBLISH_WORKTREE"
-cd "$PUBLISH_WORKTREE"
+mkdir -p "$PUBLISH_TMPDIR/worktree"
+cd "$PUBLISH_TMPDIR/worktree"
 git init -q
 git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 mkdir -p .git/objects/info
 git -C "$ROOT" rev-parse --path-format=absolute --git-path objects > .git/objects/info/alternates
-
 git -C "$ROOT" fetch -q origin '+refs/heads/*:refs/remotes/origin/*'
 
 current_main_sha="$(git -C "$ROOT" rev-parse --verify 'origin/main^{commit}')"
@@ -241,25 +127,16 @@ fi
 
 declare -A PUBLISH_BRANCH PUBLISH_DOMAIN_EXTENSION PUBLISH_IP_EXTENSION
 declare -a PUBLISH_BRANCH_NAMES=()
-while IFS=$'\t' read -r platform _public_name branch section extension _format _compiler; do
+while IFS=$'\t' read -r platform _ branch section ext _ _; do
   if [ -z "${PUBLISH_BRANCH[$platform]:-}" ]; then
     PUBLISH_BRANCH["$platform"]="$branch"
     PUBLISH_BRANCH_NAMES+=("$branch")
   fi
-  if [ "$section" = domain ]; then
-    PUBLISH_DOMAIN_EXTENSION["$platform"]="$extension"
-  else
-    PUBLISH_IP_EXTENSION["$platform"]="$extension"
-  fi
+  if [ "$section" = domain ]; then PUBLISH_DOMAIN_EXTENSION["$platform"]="$ext"; else PUBLISH_IP_EXTENSION["$platform"]="$ext"; fi
 done <<< "$CAPABILITY_REGISTRY"
 
-while IFS=$'\t' read -r platform _public_name _branch section _extension _format _compiler; do
-  [ "$section" = ip ] || continue
-  prepare_branch \
-    "${PUBLISH_BRANCH[$platform]}" \
-    "domain/$platform" \
-    "ip/$platform" \
-    "${PUBLISH_DOMAIN_EXTENSION[$platform]}" \
-    "${PUBLISH_IP_EXTENSION[$platform]}"
+while IFS=$'\t' read -r platform _ _ section _ _ _; do
+  if [ "$section" != ip ]; then continue; fi
+  prepare_branch "${PUBLISH_BRANCH[$platform]}" "domain/$platform" "ip/$platform" "${PUBLISH_DOMAIN_EXTENSION[$platform]}" "${PUBLISH_IP_EXTENSION[$platform]}"
 done <<< "$CAPABILITY_REGISTRY"
 publish_queued_refs

@@ -6,60 +6,32 @@
 SING_BOX_VERSION="1.14.6"
 MIHOMO_VERSION="1.19.34"
 
+export GIT_HTTP_LOW_SPEED_LIMIT=${GIT_HTTP_LOW_SPEED_LIMIT:-1000}
+export GIT_HTTP_LOW_SPEED_TIME=${GIT_HTTP_LOW_SPEED_TIME:-60}
+
 setup_tool_cache() {
   mkdir -p "$BIN_DIR"
-  case ":$PATH:" in
-    *":$BIN_DIR:"*) ;;
-    *) export PATH="$BIN_DIR:$PATH" ;;
-  esac
+  case ":$PATH:" in *":$BIN_DIR:"*) ;; *) export PATH="$BIN_DIR:$PATH" ;; esac
 }
 
 write_if_changed() {
-  local src="$1"
-  local dst="$2"
-
-  if [ -f "$dst" ] && cmp -s "$src" "$dst"; then
-    rm -f "$src"
-    return 0
-  fi
-
-  mv "$src" "$dst"
+  if [ -f "$2" ] && cmp -s "$1" "$2"; then rm -f "$1"; else mv "$1" "$2"; fi
 }
 
 write_if_nonempty_or_remove() {
-  local src="$1"
-  local dst="$2"
-
-  if [ ! -s "$src" ]; then
-    rm -f "$src" "$dst"
-    return 0
-  fi
-
-  write_if_changed "$src" "$dst"
+  if [ ! -s "$1" ]; then rm -f "$1" "$2"; else write_if_changed "$1" "$2"; fi
 }
 
 list_files_by_extension() {
-  local dir="$1"
-  local extension="$2"
-
-  if [ ! -d "$dir" ]; then
-    return 0
-  fi
-
-  find "$dir" -maxdepth 1 -type f -name "*.${extension}" | sort
+  if [ -d "$1" ]; then find "$1" -maxdepth 1 -type f -name "*.${2}" | sort; fi
 }
 
-list_rule_files() {
-  list_files_by_extension "$1" list
-}
+list_rule_files() { list_files_by_extension "$1" list; }
 
 detect_os() {
-  local raw_os
-  raw_os="$(uname -s)"
-  case "$raw_os" in
-    MINGW*|MSYS*|CYGWIN*) printf 'windows' ;;
-    *) printf '%s' "$raw_os" | tr '[:upper:]' '[:lower:]' ;;
-  esac
+  local raw
+  raw="$(uname -s)"
+  case "$raw" in MINGW*|MSYS*|CYGWIN*) printf 'windows' ;; *) printf '%s' "$raw" | tr '[:upper:]' '[:lower:]' ;; esac
 }
 
 detect_arch() {
@@ -68,202 +40,124 @@ detect_arch() {
   case "$arch" in
     x86_64) printf 'amd64' ;;
     arm64|aarch64) printf 'arm64' ;;
-    *)
-      echo "unsupported architecture: $arch" >&2
-      return 1
-      ;;
+    *) echo "unsupported architecture: $arch" >&2; return 1 ;;
   esac
 }
 
 require_non_windows_shell() {
   local os
   os="$(detect_os)"
-
   if [ "$os" = "windows" ]; then
     echo "local Windows builds are not supported; use GitHub Actions or a non-Windows shell environment" >&2
     return 1
   fi
-
   printf '%s' "$os"
 }
 
 download_file() {
-  local url="$1"
-  local out="$2"
   local out_dir tmp
-
-  out_dir="$(dirname "$out")"
+  out_dir="$(dirname "$2")"
   mkdir -p "$out_dir"
-  tmp="$(mktemp "${out_dir}/.download.$(basename "$out").XXXXXX")"
-
-  if curl --retry 3 --retry-all-errors --connect-timeout 20 --max-time 300 -fL "$url" -o "$tmp"; then
-    mv "$tmp" "$out"
+  tmp="$(mktemp "${out_dir}/.download.$(basename "$2").XXXXXX")"
+  if curl --retry 3 --retry-all-errors --connect-timeout 20 --max-time 300 -fL "$1" -o "$tmp"; then
+    mv "$tmp" "$2"
   else
     rm -f "$tmp"
     return 1
   fi
 }
 
-export GIT_HTTP_LOW_SPEED_LIMIT=${GIT_HTTP_LOW_SPEED_LIMIT:-1000}
-export GIT_HTTP_LOW_SPEED_TIME=${GIT_HTTP_LOW_SPEED_TIME:-60}
-
 download_files_parallel() {
-  if [ $(( $# % 3 )) -ne 0 ]; then
-    echo "parallel download expects groups of: label url output" >&2
-    return 2
-  fi
-
+  if [ $(( $# % 3 )) -ne 0 ]; then echo "parallel download expects groups of: label url output" >&2; return 2; fi
   local log_dir="${RULES_DOWNLOAD_LOG_DIR:-${WORK_TMP_DIR:-}}"
-  if [ -z "$log_dir" ]; then
-    echo "parallel download log directory is not configured" >&2
-    return 2
-  fi
+  if [ -z "$log_dir" ]; then echo "parallel download log directory is not configured" >&2; return 2; fi
   mkdir -p "$log_dir"
-
-  local -a labels=() urls=() outputs=() pids=() logs=()
-  local label url output log index failed=0
+  local -a labels=() outputs=() pids=() logs=()
+  local i=0 failed=0
   while [ "$#" -gt 0 ]; do
-    label="$1"
-    url="$2"
-    output="$3"
-    shift 3
-    labels+=("$label")
-    urls+=("$url")
-    outputs+=("$output")
-  done
-
-  for index in "${!labels[@]}"; do
-    log="$log_dir/download-${index}.log"
-    logs+=("$log")
-    download_file "${urls[$index]}" "${outputs[$index]}" >"$log" 2>&1 &
+    labels+=("$1")
+    outputs+=("$3")
+    logs+=("$log_dir/download-${i}.log")
+    download_file "$2" "$3" >"$log_dir/download-${i}.log" 2>&1 &
     pids+=("$!")
+    i=$((i + 1))
+    shift 3
   done
-
-  for index in "${!labels[@]}"; do
-    if wait "${pids[$index]}"; then
-      cat "${logs[$index]}"
+  for i in "${!labels[@]}"; do
+    if wait "${pids[$i]}"; then
+      cat "${logs[$i]}"
     else
-      cat "${logs[$index]}" >&2
-      rm -f "${outputs[$index]}"
-      echo "required download failed: ${labels[$index]}" >&2
+      cat "${logs[$i]}" >&2
+      rm -f "${outputs[$i]}"
+      echo "required download failed: ${labels[$i]}" >&2
       failed=1
     fi
-    rm -f "${logs[$index]}"
+    rm -f "${logs[$i]}"
   done
-
   [ "$failed" -eq 0 ]
 }
 
 sha256_file() {
-  local file="$1"
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$file" | cut -d ' ' -f 1
+    sha256sum "$1" | cut -d ' ' -f 1
   else
-    python3 - "$file" <<'PY'
-import hashlib
-import sys
-
-with open(sys.argv[1], "rb") as handle:
-    print(hashlib.file_digest(handle, "sha256").hexdigest())
-PY
+    python3 -c 'import hashlib,sys; h=hashlib.sha256(); f=open(sys.argv[1],"rb"); [h.update(c) for c in iter(lambda:f.read(65536),b"")]; f.close(); print(h.hexdigest())' "$1"
   fi
 }
 
 tool_version_probe() {
-  local tool="$1"
-  local binary="$2"
-  local output
-  case "$tool" in
-    sing-box) output="$("$binary" version 2>&1)" || return 1 ;;
-    mihomo) output="$("$binary" -v 2>&1)" || return 1 ;;
+  local out
+  case "$1" in
+    sing-box) out="$("$2" version 2>&1)" || return 1 ;;
+    mihomo) out="$("$2" -v 2>&1)" || return 1 ;;
     *) return 1 ;;
   esac
-  printf '%s' "${output%%$'\n'*}"
+  printf '%s' "${out%%$'\n'*}"
 }
 
 probe_matches_version() {
-  local tool="$1"
-  local probe="$2"
-  local version="$3"
-  case "$tool" in
-    sing-box) [[ "$probe" == *"sing-box version ${version}"* ]] ;;
-    mihomo) [[ "$probe" == *"Mihomo Meta v${version}"* || "$probe" == *"mihomo v${version}"* ]] ;;
+  case "$1" in
+    sing-box) [[ "$2" == *"sing-box version ${3}"* ]] ;;
+    mihomo) [[ "$2" == *"Mihomo Meta v${3}"* || "$2" == *"mihomo v${3}"* ]] ;;
     *) return 1 ;;
   esac
 }
 
-tool_is_ready() {
-  local tool="$1"
-  local version="$2"
-  local binary="$BIN_DIR/$tool"
-
-  [ -x "$binary" ] || return 1
-  probe_matches_version "$tool" "$(tool_version_probe "$tool" "$binary")" "$version"
-}
+tool_is_ready() { [ -x "$BIN_DIR/$1" ] && probe_matches_version "$1" "$(tool_version_probe "$1" "$BIN_DIR/$1")" "$2"; }
 
 ensure_tool() {
-  local tool="$1"
-  local version="$2"
-  local repository="$3"
-  local asset_pattern="$4"
-  local archive_format="$5"
-
-  local os arch platform asset archive temp_binary package_dir probe
+  local tool="$1" version="$2" repo="$3" pattern="$4" fmt="$5"
+  local os arch platform asset archive temp_bin pkg="" probe
   setup_tool_cache
   os="$(require_non_windows_shell)"
-  [ "$os" = "linux" ] || { echo "binary tools only ship linux assets: $tool on $os is unsupported" >&2; return 1; }
+  if [ "$os" != "linux" ]; then echo "binary tools only ship linux assets: $tool on $os is unsupported" >&2; return 1; fi
   arch="$(detect_arch)"
   platform="${os}-${arch}"
-
-  if tool_is_ready "$tool" "$version"; then
-    return 0
-  fi
-
-  asset="$(printf '%s' "$asset_pattern" | sed "s/{version}/${version}/g; s/{platform}/${platform}/g")"
-  archive="$BIN_DIR/$tool.download.$archive_format"
-  temp_binary="$BIN_DIR/$tool.download"
-  package_dir=""
-
-  discard_download() {
-    rm -f "$temp_binary" "$archive"
-    [ -z "$package_dir" ] || rm -rf "${BIN_DIR:?}/$package_dir"
-  }
-
-  download_file "https://github.com/${repository}/releases/download/v${version}/${asset}" "$archive" || {
-    discard_download; return 1; }
-
-  case "$archive_format" in
-    tar.gz)
-      package_dir="${tool}-${version}-${platform}"
-      rm -rf "${BIN_DIR:?}/$package_dir"
-      tar -xzf "$archive" -C "$BIN_DIR"
-      mv "$BIN_DIR/$package_dir/$tool" "$temp_binary"
-      ;;
-    gz)
-      gzip -dc "$archive" > "$temp_binary"
-      ;;
-  esac
-
-  chmod +x "$temp_binary"
-  probe="$(tool_version_probe "$tool" "$temp_binary")"
-  probe_matches_version "$tool" "$probe" "$version" || {
-    echo "unexpected $tool version probe: $probe" >&2
-    discard_download
-    return 1
-  }
-
-  mv -f "$temp_binary" "$BIN_DIR/$tool"
-  discard_download
-}
-
-ensure_sing_box() {
-  ensure_tool "sing-box" "$SING_BOX_VERSION" "SagerNet/sing-box" 'sing-box-{version}-{platform}.tar.gz' "tar.gz"
-}
-
-ensure_mihomo() {
-  if [ "$(detect_arch)" = "arm64" ]; then
-    ensure_tool "mihomo" "$MIHOMO_VERSION" "MetaCubeX/mihomo" 'mihomo-{platform}-v{version}.gz' "gz"
+  if tool_is_ready "$tool" "$version"; then return 0; fi
+  asset="${pattern//\{version\}/$version}"
+  asset="${asset//\{platform\}/$platform}"
+  archive="$BIN_DIR/$tool.download.$fmt"
+  temp_bin="$BIN_DIR/$tool.download"
+  discard_dl() { rm -f "$temp_bin" "$archive"; if [ -n "$pkg" ]; then rm -rf "${BIN_DIR:?}/$pkg"; fi; }
+  if ! download_file "https://github.com/${repo}/releases/download/v${version}/${asset}" "$archive"; then discard_dl; return 1; fi
+  if [ "$fmt" = "tar.gz" ]; then
+    pkg="${tool}-${version}-${platform}"
+    rm -rf "${BIN_DIR:?}/$pkg"
+    tar -xzf "$archive" -C "$BIN_DIR"
+    mv "$BIN_DIR/$pkg/$tool" "$temp_bin"
   else
-    ensure_tool "mihomo" "$MIHOMO_VERSION" "MetaCubeX/mihomo" 'mihomo-{platform}-compatible-v{version}.gz' "gz"
+    gzip -dc "$archive" > "$temp_bin"
   fi
+  chmod +x "$temp_bin"
+  probe="$(tool_version_probe "$tool" "$temp_bin")"
+  if ! probe_matches_version "$tool" "$probe" "$version"; then echo "unexpected $tool version probe: $probe" >&2; discard_dl; return 1; fi
+  mv -f "$temp_bin" "$BIN_DIR/$tool"
+  discard_dl
+}
+
+ensure_sing_box() { ensure_tool sing-box "$SING_BOX_VERSION" SagerNet/sing-box 'sing-box-{version}-{platform}.tar.gz' tar.gz; }
+ensure_mihomo() {
+  local pat='mihomo-{platform}-compatible-v{version}.gz'
+  if [ "$(detect_arch)" = "arm64" ]; then pat='mihomo-{platform}-v{version}.gz'; fi
+  ensure_tool mihomo "$MIHOMO_VERSION" MetaCubeX/mihomo "$pat" gz
 }
