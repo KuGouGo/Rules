@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-
 from __future__ import annotations
 
 import os
@@ -9,8 +8,6 @@ from pathlib import Path
 
 
 class Reporter:
-
-
     def __init__(self) -> None:
         self.errors: list[str] = []
 
@@ -18,8 +15,8 @@ class Reporter:
         self.errors.append(": ".join(parts))
 
     def emit(self) -> None:
-        for error in self.errors:
-            print(error, file=sys.stderr)
+        if self.errors:
+            print("\n".join(self.errors), file=sys.stderr)
 
     @property
     def ok(self) -> bool:
@@ -27,24 +24,13 @@ class Reporter:
 
 
 def atomic_write_text(output_file: Path, output_text: str) -> None:
-
     output_file.parent.mkdir(parents=True, exist_ok=True)
-    temp_path: Path | None = None
+    tmp: Path | None = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            newline="\n",
-            dir=output_file.parent,
-            prefix=f".{output_file.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            temp_path = Path(handle.name)
-            handle.write(output_text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp_path, output_file)
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="\n", dir=output_file.parent, prefix=f".{output_file.name}.", suffix=".tmp", delete=False) as fh:
+            tmp = Path(fh.name)
+            fh.write(output_text)
+        os.replace(tmp, output_file)
     finally:
-        if temp_path is not None:
-            temp_path.unlink(missing_ok=True)
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)

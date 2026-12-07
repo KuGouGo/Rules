@@ -148,7 +148,7 @@ if python3 "$ROOT/scripts/tools/normalize-ip-rules.py" batch "$TMP_DIR/atomic-ba
 fi
 assert_file_content "$TMP_DIR/atomic-batch-one.out" 'preserved batch one'
 assert_file_content "$TMP_DIR/atomic-batch-two.out" 'preserved batch two'
-if find "$TMP_DIR" -maxdepth 1 -type f -name '.*.tmp' | grep -q .; then
+if grep -q . < <(find "$TMP_DIR" -maxdepth 1 -type f -name '.*.tmp'); then
   echo "test failed: atomic normalization left temporary files" >&2
   exit 1
 fi

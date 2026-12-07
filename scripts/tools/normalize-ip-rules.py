@@ -1,511 +1,195 @@
 #!/usr/bin/env python3
-
 from __future__ import annotations
 
 import argparse
-import ipaddress
+import gzip
 import json
 import os
+import socket
 import sys
 import tempfile
 from pathlib import Path
 
 from common_utils import atomic_write_text
-from ip_rules import parse_classical_ip_file
+from ip_rules import collapse_cidr_strings, intervals_to_cidrs, merge_intervals, parse_cidr_interval, parse_classical_ip_intervals, subtract_intervals
 from platform_capabilities import load_platform_capabilities
 
-
-PLATFORM_CAPABILITIES = load_platform_capabilities().platforms
-
-
-DEFAULT_SINGBOX_RULE_SET_VERSION = 4
+PLATFORMS = load_platform_capabilities().platforms
+_AF4, _AF6 = socket.AF_INET, socket.AF_INET6
 
 
-def _resolve_singbox_rule_set_version() -> int:
+def _singbox_version() -> int:
     raw = os.environ.get("SINGBOX_RULE_SET_VERSION")
-    if raw is None:
-        return DEFAULT_SINGBOX_RULE_SET_VERSION
-    try:
-        return int(raw)
-    except ValueError:
-        raise SystemExit(f"invalid SINGBOX_RULE_SET_VERSION environment value: {raw!r}")
+    if raw is None: return 4
+    try: return int(raw)
+    except ValueError: raise SystemExit(f"invalid SINGBOX_RULE_SET_VERSION environment value: {raw!r}")
 
 
-SINGBOX_RULE_SET_VERSION = _resolve_singbox_rule_set_version()
+SINGBOX_RULE_SET_VERSION = _singbox_version()
 
 
-def normalize_networks(values: list[str]) -> list[ipaddress._BaseNetwork]:
-
-
-    networks: list[ipaddress._BaseNetwork] = []
-    invalid: list[str] = []
-
-    for value in values:
-        cidr = value.strip()
-        if not cidr:
-            continue
-        try:
-
-
-            networks.append(ipaddress.ip_network(cidr, strict=False))
-        except ValueError:
-            invalid.append(cidr)
-    if invalid:
-        preview = ", ".join(repr(value) for value in invalid[:5])
-        suffix = f" (and {len(invalid) - 5} more)" if len(invalid) > 5 else ""
-        raise ValueError(f"invalid CIDR source entries: {preview}{suffix}")
-    return networks
-
-
-def canonical_cidrs(values: list[str]) -> list[str]:
-    return collapsed_cidrs(values)
-
-
-def write_canonical_cidrs(values: list[str], output_file: Path) -> None:
-    output_text = "\n".join(canonical_cidrs(values))
-    if output_text:
-        output_text += "\n"
-    atomic_write_text(output_file, output_text)
-
-
-def collapsed_cidrs(values: list[str]) -> list[str]:
-    networks = normalize_networks(values)
-    ipv4 = [network for network in networks if isinstance(network, ipaddress.IPv4Network)]
-    ipv6 = [network for network in networks if isinstance(network, ipaddress.IPv6Network)]
-    collapsed: list[ipaddress._BaseNetwork] = list(ipaddress.collapse_addresses(ipv4))
-    collapsed.extend(ipaddress.collapse_addresses(ipv6))
-    return [str(network) for network in collapsed]
-
-
-def merge_plain_cidr_files(input_files: list[Path], output_file: Path) -> None:
-    values: list[str] = []
-    for input_file in input_files:
-        values.extend(input_file.read_text(encoding="utf-8").splitlines())
-
-    output_text = "\n".join(collapsed_cidrs(values))
-    if output_text:
-        output_text += "\n"
-    atomic_write_text(output_file, output_text)
+def _write_lines(lines: list[str], output_file: Path) -> None:
+    atomic_write_text(output_file, ("\n".join(lines) + "\n") if lines else "")
 
 
 def extract_text_cidrs(input_file: Path, output_file: Path) -> None:
-    lines = []
-    for line_no, raw_line in enumerate(input_file.read_text(encoding="utf-8").splitlines(), start=1):
-        line = raw_line.split("#", 1)[0].strip()
-        if not line:
+    v4, v6 = [], []
+    for line_no, raw in enumerate(input_file.read_text(encoding="utf-8").splitlines(), start=1):
+        if not (line := raw.split("#", 1)[0].strip()):
             continue
         try:
-            ipaddress.ip_network(line, strict=False)
+            ver, s, e, _ = parse_cidr_interval(line)
         except ValueError as exc:
             raise ValueError(f"{input_file}:{line_no} invalid CIDR entry: {line}") from exc
-        lines.append(line)
-    write_canonical_cidrs(lines, output_file)
+        (v4 if ver == 4 else v6).append((s, e))
+    _write_lines(intervals_to_cidrs(merge_intervals(v4), 4) + intervals_to_cidrs(merge_intervals(v6), 6), output_file)
 
 
-def parse_asn_group_specs(group_specs: list[str]) -> dict[str, set[str]]:
+def _iptoasn_endpoint(raw: bytes, source: Path) -> tuple[int, int]:
+    try:
+        if b":" in raw: return 6, int.from_bytes(socket.inet_pton(_AF6, raw.decode("ascii")), "big")
+        if b"." in raw: return 4, int.from_bytes(socket.inet_pton(_AF4, raw.decode("ascii")), "big")
+        val = int(raw)
+        if 0 <= val <= 0xFFFFFFFF: return 4, val
+        raise ValueError("out of range")
+    except (ValueError, OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"{source} invalid iptoasn range endpoint: {raw.decode('utf-8', 'replace')}") from exc
+
+
+def _scan_iptoasn(path: Path, asn_map: dict[bytes, str]) -> dict[str, tuple[list[tuple[int, int]], list[tuple[int, int]]]]:
+    out: dict[str, tuple[list[tuple[int, int]], list[tuple[int, int]]]] = {n: ([], []) for n in set(asn_map.values())}
+    raw = gzip.decompress(path.read_bytes()) if path.suffix == ".gz" else path.read_bytes()
+    asn_get = asn_map.get
+    for row_no, line in enumerate(raw.splitlines(), start=1):
+        parts = line.split(b"\t", 3)
+        if len(parts) < 3:
+            raise ValueError(f"{path}:{row_no} malformed iptoasn row: {line.decode('utf-8', 'replace').strip()!r}")
+        if (group := asn_get(parts[2]) or asn_get(parts[2].strip())) is None:
+            continue
+        v1, s = _iptoasn_endpoint(parts[0].strip(), path)
+        v2, e = _iptoasn_endpoint(parts[1].strip(), path)
+        if v1 != v2 or s > e:
+            raise ValueError(f"{path}:{row_no} mixed address family in range: {line.decode('utf-8', 'replace').strip()}")
+        (out[group][0] if v1 == 4 else out[group][1]).append((s, e))
+    return out
+
+
+def extract_iptoasn_tsv_groups(input_file: Path, output_template: str, group_specs: list[str]) -> None:
     groups: dict[str, set[str]] = {}
     for spec in group_specs:
-        name, separator, asns_text = spec.partition("=")
-        if not separator or not name:
-            raise ValueError(f"invalid ASN group spec (expected name=asn,asn,...): {spec!r}")
-        asns = {item.strip() for item in asns_text.split(",") if item.strip()}
-        if not asns:
-            raise ValueError(f"ASN group {name!r} requires at least one ASN")
-        if name in groups:
-            raise ValueError(f"duplicate ASN group: {name}")
+        name, sep, asns_text = spec.partition("=")
+        asns = {x.strip() for x in asns_text.split(",") if x.strip()}
+        if not sep or not name: raise ValueError(f"invalid ASN group spec (expected name=asn,asn,...): {spec!r}")
+        if not asns: raise ValueError(f"ASN group {name!r} requires at least one ASN")
+        if name in groups: raise ValueError(f"duplicate ASN group: {name}")
         groups[name] = asns
-    if not groups:
-        raise ValueError("multi-group ASN extraction requires at least one group spec")
-    return groups
+    found = _scan_iptoasn(input_file, {a.encode("ascii"): n for n, asns in groups.items() for a in asns})
+    for name in sorted(groups):
+        v4, v6 = found[name]
+        _write_lines(intervals_to_cidrs(merge_intervals(v4), 4) + intervals_to_cidrs(merge_intervals(v6), 6), Path(output_template.replace("{name}", name)))
 
 
-def _iptoasn_endpoint(text: str, source: Path, row_no: int) -> ipaddress._BaseAddress:
-    try:
-        if ":" in text:
-            return ipaddress.IPv6Address(text)
-        if "." in text:
-            return ipaddress.IPv4Address(text)
-        return ipaddress.IPv4Address(int(text))
-    except ValueError as exc:
-        raise ValueError(f"{source}:{row_no} invalid iptoasn range endpoint: {text}") from exc
+def exclude_asns_from_cidr_files(output_file: Path, asns_csv: str, snapshot_files: list[Path], input_files: list[Path]) -> None:
+    excluded_map: dict[bytes, str] = {}
+    for tok in asns_csv.split(","):
+        if not (val := tok.strip()): continue
+        if not val.isdigit() or int(val) <= 0: raise ValueError(f"invalid excluded ASN: {val!r}")
+        excluded_map[str(int(val)).encode("ascii")] = "_"
+    if not excluded_map: raise ValueError("exclude-asns requires at least one positive ASN")
+    ex_v4, ex_v6, base_v4, base_v6 = [], [], [], []
+    for snap in snapshot_files:
+        v4, v6 = _scan_iptoasn(snap, excluded_map)["_"]
+        ex_v4.extend(v4); ex_v6.extend(v6)
+    for path in input_files:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if cidr := line.strip():
+                ver, s, e, _ = parse_cidr_interval(cidr)
+                (base_v4 if ver == 4 else base_v6).append((s, e))
+    rem_v4 = subtract_intervals(merge_intervals(base_v4), merge_intervals(ex_v4))
+    rem_v6 = subtract_intervals(merge_intervals(base_v6), merge_intervals(ex_v6))
+    _write_lines(intervals_to_cidrs(rem_v4, 4) + intervals_to_cidrs(rem_v6, 6), output_file)
 
 
-def extract_iptoasn_tsv_groups(
-    input_file: Path,
-    output_template: str,
-    group_specs: list[str],
-) -> None:
-    import gzip
-
-    groups = parse_asn_group_specs(group_specs)
-    asn_to_group = {asn: name for name, asns in groups.items() for asn in asns}
-    values_by_group: dict[str, list[str]] = {name: [] for name in groups}
-
-    opener = gzip.open if input_file.suffix == ".gz" else open
-    with opener(input_file, "rt", encoding="utf-8") as handle:
-        for row_no, line in enumerate(handle, start=1):
-            parts = line.rstrip("\n").split("\t")
-            if len(parts) < 3:
-                raise ValueError(f"{input_file}:{row_no} malformed iptoasn row: {line.strip()!r}")
-            group = asn_to_group.get(parts[2].strip())
-            if group is None:
-                continue
-            start = _iptoasn_endpoint(parts[0].strip(), input_file, row_no)
-            end = _iptoasn_endpoint(parts[1].strip(), input_file, row_no)
-            if start.version != end.version:
-                raise ValueError(
-                    f"{input_file}:{row_no} mixed address family in range: {start} - {end}"
-                )
-            values_by_group[group].extend(
-                str(network) for network in ipaddress.summarize_address_range(start, end)
-            )
-
-    for name in sorted(values_by_group):
-        normalized = [str(network) for network in normalize_networks(values_by_group[name])]
-        output_text = "\n".join(canonical_cidrs(normalized))
-        output_file = Path(output_template.replace("{name}", name))
-        atomic_write_text(output_file, output_text + ("\n" if output_text else ""))
-
-
-def _merge_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    if not intervals:
-        return []
-    ordered = sorted(intervals)
-    merged: list[tuple[int, int]] = [ordered[0]]
-    for start, end in ordered[1:]:
-        prev_start, prev_end = merged[-1]
-        if start <= prev_end + 1:
-            merged[-1] = (prev_start, max(prev_end, end))
-        else:
-            merged.append((start, end))
-    return merged
-
-
-def _subtract_intervals(
-    networks: list[ipaddress.IPv4Network] | list[ipaddress.IPv6Network],
-    excluded: list[tuple[int, int]],
-    address_cls: type[ipaddress.IPv4Address] | type[ipaddress.IPv6Address],
-) -> list[ipaddress._BaseNetwork]:
-    if not networks:
-        return []
-    if not excluded:
-        return list(networks)
-
-    remaining: list[ipaddress._BaseNetwork] = []
-    exc_index = 0
-    exc_count = len(excluded)
-    for network in networks:
-        cur_start = int(network.network_address)
-        cur_end = int(network.broadcast_address)
-        while exc_index < exc_count and excluded[exc_index][1] < cur_start:
-            exc_index += 1
-        scan = exc_index
-        while scan < exc_count and excluded[scan][0] <= cur_end:
-            exc_start, exc_end = excluded[scan]
-            if exc_start > cur_start:
-                remaining.extend(
-                    ipaddress.summarize_address_range(
-                        address_cls(cur_start),
-                        address_cls(exc_start - 1),
-                    )
-                )
-            cur_start = exc_end + 1
-            if cur_start > cur_end:
-                break
-            scan += 1
-        if cur_start <= cur_end:
-            remaining.extend(
-                ipaddress.summarize_address_range(
-                    address_cls(cur_start),
-                    address_cls(cur_end),
-                )
-            )
-    return list(ipaddress.collapse_addresses(remaining))
-
-
-def exclude_asns_from_cidr_files(
-    output_file: Path,
-    asns_csv: str,
-    snapshot_files: list[Path],
-    input_files: list[Path],
-) -> None:
-    import gzip
-
-    excluded_asns: set[str] = set()
-    for token in asns_csv.split(","):
-        value = token.strip()
-        if not value:
-            continue
-        if not value.isdigit() or int(value) <= 0:
-            raise ValueError(f"invalid excluded ASN: {value!r}")
-        excluded_asns.add(str(int(value)))
-    if not excluded_asns:
-        raise ValueError("exclude-asns requires at least one positive ASN")
-
-    excluded_v4: list[tuple[int, int]] = []
-    excluded_v6: list[tuple[int, int]] = []
-    for snapshot_file in snapshot_files:
-        opener = gzip.open if snapshot_file.suffix == ".gz" else open
-        with opener(snapshot_file, "rt", encoding="utf-8") as handle:
-            for row_no, line in enumerate(handle, start=1):
-                parts = line.rstrip("\n").split("\t")
-                if len(parts) < 3:
-                    raise ValueError(f"{snapshot_file}:{row_no} malformed iptoasn row: {line.strip()!r}")
-                if parts[2].strip() not in excluded_asns:
-                    continue
-                start = _iptoasn_endpoint(parts[0].strip(), snapshot_file, row_no)
-                end = _iptoasn_endpoint(parts[1].strip(), snapshot_file, row_no)
-                if start.version != end.version:
-                    raise ValueError(
-                        f"{snapshot_file}:{row_no} mixed address family in range: {start} - {end}"
-                    )
-                pair = (int(start), int(end))
-                if start.version == 4:
-                    excluded_v4.append(pair)
-                else:
-                    excluded_v6.append(pair)
-
-    merged_v4 = _merge_intervals(excluded_v4)
-    merged_v6 = _merge_intervals(excluded_v6)
-
-    values: list[str] = []
-    for input_file in input_files:
-        values.extend(input_file.read_text(encoding="utf-8").splitlines())
-    networks = normalize_networks(values)
-    ipv4 = list(ipaddress.collapse_addresses(n for n in networks if isinstance(n, ipaddress.IPv4Network)))
-    ipv6 = list(ipaddress.collapse_addresses(n for n in networks if isinstance(n, ipaddress.IPv6Network)))
-
-    filtered: list[ipaddress._BaseNetwork] = _subtract_intervals(ipv4, merged_v4, ipaddress.IPv4Address)
-    filtered.extend(_subtract_intervals(ipv6, merged_v6, ipaddress.IPv6Address))
-    output_text = "\n".join(str(network) for network in filtered)
-    atomic_write_text(output_file, output_text + ("\n" if output_text else ""))
-
-
-def classify_plain_cidr(value: str) -> str:
-    return "IP-CIDR6" if ipaddress.ip_network(value, strict=False).version == 6 else "IP-CIDR"
-
-
-def render_ip_classical_from_plain(
-    platform: str,
-    input_file: Path,
-    output_file: Path,
-    append_no_resolve: bool = True,
-) -> None:
-    capability = PLATFORM_CAPABILITIES[platform].ip
-    if capability.format != "classical" or capability.compiler != "none":
-        raise ValueError(f"unsupported {platform} IP renderer implementation")
-    lines: list[str] = []
-    for cidr in canonical_cidrs(input_file.read_text(encoding="utf-8").splitlines()):
-        target = capability.mapping_for(classify_plain_cidr(cidr))
-        fields = [target, cidr]
-        if platform == "surge" and append_no_resolve:
-            fields.append("no-resolve")
-        lines.append(",".join(fields))
-    atomic_write_text(output_file, "\n".join(lines) + ("\n" if lines else ""))
-
-
-def render_ip_egern_from_plain(input_file: Path, output_file: Path) -> None:
-    capability = PLATFORM_CAPABILITIES["egern"].ip
-    if capability.format != "yaml" or capability.compiler != "none":
-        raise ValueError("unsupported egern IP renderer implementation")
-    sections: dict[str, list[str]] = {}
-    for cidr in canonical_cidrs(input_file.read_text(encoding="utf-8").splitlines()):
-        target = capability.mapping_for(classify_plain_cidr(cidr))
-        sections.setdefault(target, []).append(cidr)
-    chunks = [
-        f"{target}:\n" + "\n".join(f"  - '{value}'" for value in values)
-        for target, values in sections.items()
-    ]
-    text = ("no_resolve: true\n\n" + "\n\n".join(chunks) + "\n") if chunks else ""
-    atomic_write_text(output_file, text)
-
-
-def build_singbox_json_from_plain(input_file: Path, output_file: Path) -> None:
-    capability = PLATFORM_CAPABILITIES["sing-box"].ip
-    if capability.format != "binary" or capability.compiler != "sing-box":
-        raise ValueError("unsupported sing-box IP renderer implementation")
-    mapped_targets = {capability.mapping_for(kind) for kind in ("IP-CIDR", "IP-CIDR6")}
-    if mapped_targets != {"ip_cidr"}:
-        raise ValueError(f"unsupported sing-box IP rule mappings: {sorted(mapped_targets)}")
-    cidrs = canonical_cidrs(input_file.read_text(encoding="utf-8").splitlines())
-    if not cidrs:
-        raise ValueError(f"no CIDR entries in sing-box JSON input: {input_file}")
-    data = {"version": SINGBOX_RULE_SET_VERSION, "rules": [{"ip_cidr": cidrs}]}
-    atomic_write_text(output_file, json.dumps(data, separators=(",", ":")))
-
-
-def run_single_task(source_type: str, input_file: Path, output_file: Path) -> None:
-    source_to_handler = {
-        "text": extract_text_cidrs,
-    }
-    handler = source_to_handler.get(source_type)
-    if handler is None:
-        raise ValueError(f"unsupported normalize source type: {source_type}")
-    handler(input_file, output_file)
+def render_ip_output(mode: str, input_file: Path, output_file: Path, platform: str = "surge", append_no_resolve: bool = True) -> None:
+    cidrs = collapse_cidr_strings(input_file.read_text(encoding="utf-8").splitlines())
+    if mode == "classical":
+        cap = PLATFORMS[platform].ip
+        if cap.format != "classical" or cap.compiler != "none": raise ValueError(f"unsupported {platform} IP renderer implementation")
+        m4, m6, sfx = cap.mapping_for("IP-CIDR"), cap.mapping_for("IP-CIDR6"), (",no-resolve" if platform == "surge" and append_no_resolve else "")
+        _write_lines([f"{m6 if ':' in c else m4},{c}{sfx}" for c in cidrs], output_file)
+    elif mode == "egern":
+        cap = PLATFORMS["egern"].ip
+        if cap.format != "yaml" or cap.compiler != "none": raise ValueError("unsupported egern IP renderer implementation")
+        m4, m6, secs = cap.mapping_for("IP-CIDR"), cap.mapping_for("IP-CIDR6"), {}
+        for c in cidrs: secs.setdefault(m6 if ":" in c else m4, []).append(c)
+        chunks = [f"{t}:\n" + "\n".join(f"  - '{v}'" for v in vals) for t, vals in secs.items()]
+        atomic_write_text(output_file, ("no_resolve: true\n\n" + "\n\n".join(chunks) + "\n") if chunks else "")
+    else:
+        cap = PLATFORMS["sing-box"].ip
+        if cap.format != "binary" or cap.compiler != "sing-box" or {cap.mapping_for("IP-CIDR"), cap.mapping_for("IP-CIDR6")} != {"ip_cidr"}:
+            raise ValueError("unsupported sing-box IP renderer implementation")
+        if not cidrs: raise ValueError(f"no CIDR entries in sing-box JSON input: {input_file}")
+        atomic_write_text(output_file, json.dumps({"version": SINGBOX_RULE_SET_VERSION, "rules": [{"ip_cidr": cidrs}]}, separators=(",", ":")))
 
 
 def run_batch_tasks(manifest_file: Path) -> None:
     tasks = json.loads(manifest_file.read_text(encoding="utf-8"))
-    if not isinstance(tasks, list):
-        raise ValueError("batch manifest must be a JSON array")
-
-    staged_outputs: list[tuple[Path, Path]] = []
+    if not isinstance(tasks, list): raise ValueError("batch manifest must be a JSON array")
+    staged: list[tuple[Path, Path]] = []
     try:
-        for index, task in enumerate(tasks, start=1):
-            if not isinstance(task, dict):
-                raise ValueError(f"batch task #{index} must be an object")
-
-            try:
-                source_type = str(task["source_type"])
-                input_file = Path(task["input_file"])
-                output_file = Path(task["output_file"])
-            except KeyError as exc:
-                raise ValueError(f"batch task #{index} missing field: {exc.args[0]}") from exc
-
-            output_file.parent.mkdir(parents=True, exist_ok=True)
-            descriptor, staged_name = tempfile.mkstemp(
-                dir=output_file.parent,
-                prefix=f".{output_file.name}.batch.",
-                suffix=".tmp",
-            )
-            os.close(descriptor)
-            staged_output = Path(staged_name)
-            staged_outputs.append((staged_output, output_file))
-            run_single_task(source_type, input_file, staged_output)
-
-        for staged_output, output_file in staged_outputs:
-            os.replace(staged_output, output_file)
+        for idx, task in enumerate(tasks, start=1):
+            if not isinstance(task, dict): raise ValueError(f"batch task #{idx} must be an object")
+            try: src_type, inp, out = str(task["source_type"]), Path(task["input_file"]), Path(task["output_file"])
+            except KeyError as exc: raise ValueError(f"batch task #{idx} missing field: {exc.args[0]}") from exc
+            if src_type != "text": raise ValueError(f"unsupported normalize source type: {src_type}")
+            out.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=out.parent, prefix=f".{out.name}.batch.", suffix=".tmp")
+            os.close(fd); staged.append((Path(tmp), out)); extract_text_cidrs(inp, Path(tmp))
+        for sp, out in staged: os.replace(sp, out)
     finally:
-        for staged_output, _ in staged_outputs:
-            staged_output.unlink(missing_ok=True)
-
-
-def write_normalize_manifest(manifest_file: Path, triplets: list[str]) -> None:
-    if len(triplets) % 3 != 0:
-        raise ValueError(
-            "normalize manifest generator expects triplets: source_type input_file output_file"
-        )
-    tasks = [
-        {
-            "source_type": triplets[index],
-            "input_file": triplets[index + 1],
-            "output_file": triplets[index + 2],
-        }
-        for index in range(0, len(triplets), 3)
-    ]
-    manifest_file.write_text(
-        json.dumps(tasks, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+        for sp, _ in staged: sp.unlink(missing_ok=True)
 
 
 def main() -> int:
-    source_types = {
-        "text",
-    }
-
-    parser = argparse.ArgumentParser()
-    subparsers = parser.add_subparsers(dest="command", required=True)
-
-    single_parser = subparsers.add_parser("single")
-    single_parser.add_argument(
-        "source_type",
-        choices=tuple(sorted(source_types)),
-    )
-    single_parser.add_argument("input_file")
-    single_parser.add_argument("output_file")
-
-    batch_parser = subparsers.add_parser("batch")
-    batch_parser.add_argument("manifest_file")
-
-    manifest_parser = subparsers.add_parser("generate-manifest")
-    manifest_parser.add_argument("manifest_file")
-    manifest_parser.add_argument("triplets", nargs="+")
-
-    merge_parser = subparsers.add_parser("merge")
-    merge_parser.add_argument("output_file")
-    merge_parser.add_argument("input_files", nargs="+")
-
-    iptoasn_multi_parser = subparsers.add_parser("iptoasn-tsv-multi")
-    iptoasn_multi_parser.add_argument("input_file")
-    iptoasn_multi_parser.add_argument(
-        "output_template",
-        help="output path template containing a {name} placeholder",
-    )
-    iptoasn_multi_parser.add_argument(
-        "groups",
-        nargs="+",
-        help="group specs: name=asn,asn,...",
-    )
-
-    exclude_asns_parser = subparsers.add_parser("exclude-asns")
-    exclude_asns_parser.add_argument("output_file")
-    exclude_asns_parser.add_argument("--asns", required=True)
-    exclude_asns_parser.add_argument("--snapshots", nargs="+", required=True)
-    exclude_asns_parser.add_argument("--inputs", nargs="+", required=True)
-
-    custom_parser = subparsers.add_parser("custom-source")
-    custom_parser.add_argument("input_file")
-    custom_parser.add_argument("output_file")
-
-    classical_parser = subparsers.add_parser("render-classical")
-    classical_parser.add_argument("platform", choices=("surge",))
-    classical_parser.add_argument("input_file")
-    classical_parser.add_argument("output_file")
-    classical_parser.add_argument("--omit-no-resolve", action="store_true")
-
-    egern_parser = subparsers.add_parser("render-egern")
-    egern_parser.add_argument("input_file")
-    egern_parser.add_argument("output_file")
-
-    singbox_parser = subparsers.add_parser("singbox-json")
-    singbox_parser.add_argument("input_file")
-    singbox_parser.add_argument("output_file")
-
-    args = parser.parse_args()
-
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers(dest="cmd", required=True)
+    for name, opts in (
+        ("single", (("source_type", {"choices": ("text",)}), ("input_file", {}), ("output_file", {}))),
+        ("batch", (("manifest_file", {}),)),
+        ("generate-manifest", (("manifest_file", {}), ("triplets", {"nargs": "+"}))),
+        ("merge", (("output_file", {}), ("input_files", {"nargs": "+"}))),
+        ("iptoasn-tsv-multi", (("input_file", {}), ("output_template", {}), ("groups", {"nargs": "+"}))),
+        ("exclude-asns", (("output_file", {}), ("--asns", {"required": True}), ("--snapshots", {"nargs": "+", "required": True}), ("--inputs", {"nargs": "+", "required": True}))),
+        ("custom-source", (("input_file", {}), ("output_file", {}))),
+        ("render-classical", (("platform", {"choices": ("surge",)}), ("input_file", {}), ("output_file", {}), ("--omit-no-resolve", {"action": "store_true"}))),
+        ("render-egern", (("input_file", {}), ("output_file", {}))),
+        ("singbox-json", (("input_file", {}), ("output_file", {}))),
+    ):
+        sp = sub.add_parser(name)
+        for arg_name, kw in opts: sp.add_argument(arg_name, **kw)
+    a = p.parse_args()
     try:
-        if args.command == "single":
-            run_single_task(args.source_type, Path(args.input_file), Path(args.output_file))
-        elif args.command == "batch":
-            run_batch_tasks(Path(args.manifest_file))
-        elif args.command == "generate-manifest":
-            write_normalize_manifest(Path(args.manifest_file), args.triplets)
-        elif args.command == "merge":
-            merge_plain_cidr_files([Path(path) for path in args.input_files], Path(args.output_file))
-        elif args.command == "iptoasn-tsv-multi":
-            extract_iptoasn_tsv_groups(
-                Path(args.input_file), args.output_template, list(args.groups)
-            )
-        elif args.command == "exclude-asns":
-            exclude_asns_from_cidr_files(
-                Path(args.output_file),
-                args.asns,
-                [Path(path) for path in args.snapshots],
-                [Path(path) for path in args.inputs],
-            )
-        elif args.command == "custom-source":
-            input_file = Path(args.input_file)
-            rules, errors = parse_classical_ip_file(input_file, require_canonical=True)
-            if errors:
-                raise ValueError("\n".join(errors))
-            output_text = "\n".join(canonical_cidrs([rule.value for rule in rules]))
-            atomic_write_text(Path(args.output_file), output_text + ("\n" if output_text else ""))
-        elif args.command == "render-classical":
-            render_ip_classical_from_plain(
-                args.platform,
-                Path(args.input_file),
-                Path(args.output_file),
-                append_no_resolve=not args.omit_no_resolve,
-            )
-        elif args.command == "render-egern":
-            render_ip_egern_from_plain(Path(args.input_file), Path(args.output_file))
-        else:
-            build_singbox_json_from_plain(Path(args.input_file), Path(args.output_file))
+        if a.cmd == "single": extract_text_cidrs(Path(a.input_file), Path(a.output_file))
+        elif a.cmd == "batch": run_batch_tasks(Path(a.manifest_file))
+        elif a.cmd == "generate-manifest":
+            if len(a.triplets) % 3 != 0: raise ValueError("normalize manifest generator expects triplets: source_type input_file output_file")
+            tasks = [{"source_type": a.triplets[i], "input_file": a.triplets[i + 1], "output_file": a.triplets[i + 2]} for i in range(0, len(a.triplets), 3)]
+            Path(a.manifest_file).write_text(json.dumps(tasks, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        elif a.cmd == "merge":
+            _write_lines(collapse_cidr_strings([ln for x in a.input_files for ln in Path(x).read_text(encoding="utf-8").splitlines()]), Path(a.output_file))
+        elif a.cmd == "iptoasn-tsv-multi": extract_iptoasn_tsv_groups(Path(a.input_file), a.output_template, list(a.groups))
+        elif a.cmd == "exclude-asns": exclude_asns_from_cidr_files(Path(a.output_file), a.asns, [Path(x) for x in a.snapshots], [Path(x) for x in a.inputs])
+        elif a.cmd == "custom-source":
+            rows, errors = parse_classical_ip_intervals(Path(a.input_file), require_canonical=True)
+            if errors: raise ValueError("\n".join(errors))
+            v4, v6 = [(s, e) for _, v, s, e, _, _ in rows if v == 4], [(s, e) for _, v, s, e, _, _ in rows if v == 6]
+            _write_lines(intervals_to_cidrs(merge_intervals(v4), 4) + intervals_to_cidrs(merge_intervals(v6), 6), Path(a.output_file))
+        elif a.cmd == "render-classical": render_ip_output("classical", Path(a.input_file), Path(a.output_file), a.platform, not a.omit_no_resolve)
+        elif a.cmd == "render-egern": render_ip_output("egern", Path(a.input_file), Path(a.output_file))
+        else: render_ip_output("singbox", Path(a.input_file), Path(a.output_file))
         return 0
     except Exception as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
+        print(str(exc), file=sys.stderr); return 1
 
 
 if __name__ == "__main__":
