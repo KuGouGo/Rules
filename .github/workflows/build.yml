@@ -54,7 +54,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
       - name: Set up Python and tool cache
         uses: ./.github/actions/setup-tools
@@ -64,7 +64,7 @@ jobs:
         run: |
           ./scripts/commands/sync-upstream.sh
           ./scripts/commands/build-custom-rules.sh
-          python3 scripts/tools/audit-rule-overlaps.py .output/.canonical --output .output/overlap-report.json --fail-internal
+          python3 scripts/tools/audit-rule-overlaps.py .output/.canonical --output .output/overlap-report.json --fail-internal --step-summary "$GITHUB_STEP_SUMMARY"
           ./scripts/commands/check-artifacts.sh
       - name: Upload build artifacts
         if: >-
@@ -88,10 +88,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref || github.sha }}
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
-      - name: Set up Python and tool cache
-        uses: ./.github/actions/setup-tools
+      - name: Set up Python
+        uses: ./.github/actions/setup-python
       - name: Download build artifacts
         uses: ./.github/actions/download-build
       - name: Publish client branches

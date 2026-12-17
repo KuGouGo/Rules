@@ -52,6 +52,8 @@ expected_renames = {
     "category-entertainment": "media",
     "category-game-platforms-download": "games-download",
     "category-games-!cn": "games",
+    "category-httpdns-cn": "httpdns-cn",
+    "category-scholar-!cn": "scholar",
     "geolocation-!cn": "proxy",
 }
 if policy.get("output_renames") != expected_renames:
@@ -121,8 +123,33 @@ for gaoyifan_name, expected_family, min_floor, max_ceiling in (
             f"test failed: {gaoyifan_name} min_entries must fit BGP-only china lists "
             f"([{min_floor}, {max_ceiling}]), got {gaoyifan_health.get('min_entries')!r}"
         )
-if config.get("cn_exclude_registry_asns") != [45102, 58453, 132203, 134963, 136907, 396986]:
-    raise SystemExit("test failed: cn_exclude_registry_asns must match reviewed overseas cloud ASNs")
+if config.get("cn_exclude_registry_asns") != [
+    9009,
+    9304,
+    10099,
+    11983,
+    21859,
+    23764,
+    45102,
+    51847,
+    55933,
+    58453,
+    58807,
+    59257,
+    63199,
+    132203,
+    134963,
+    135377,
+    136907,
+    137280,
+    137872,
+    138423,
+    138699,
+    139341,
+    141180,
+    396986,
+]:
+    raise SystemExit("test failed: cn_exclude_registry_asns must match reviewed overseas cloud and leased-APNIC ASNs")
 if "geoip-asn-ipv4" in ip_sources or "geoip-asn-ipv6" in ip_sources:
     raise SystemExit(
         "test failed: GeoLite2-ASN CSV sources were replaced by iptoasn.com snapshots "
@@ -182,10 +209,18 @@ if asn_groups["netflix"] != [2906, 40027, 55095]:
     raise SystemExit("test failed: Netflix ASN group must be [2906, 40027, 55095]")
 if asn_groups["twitter"] != [13414, 35995, 63179]:
     raise SystemExit("test failed: Twitter/X ASN group must be [13414, 35995, 63179]")
-if 16591 in asn_groups["google"] or 19527 in asn_groups["google"]:
-    raise SystemExit("test failed: Google ASN group must exclude Google Fiber AS16591/AS19527")
-if len(asn_groups["google"]) < 20:
-    raise SystemExit("test failed: Google ASN group unexpectedly small")
+if "google" in asn_groups or "google" in config.get("asn_discovery", {}):
+    raise SystemExit("test failed: Google IP must use official goog.json minus cloud.json, not iptoasn ASN groups")
+for goog_src_name, min_floor in (("google-official", 80), ("google-cloud-exclude", 400)):
+    gsrc = ip_sources.get(goog_src_name, {})
+    if (
+        gsrc.get("kind") != "json"
+        or gsrc.get("parser") != "google-ipranges-json"
+        or gsrc.get("trust") != "official"
+        or gsrc.get("health", {}).get("family") != "dual"
+        or gsrc.get("health", {}).get("min_entries", 0) < min_floor
+    ):
+        raise SystemExit(f"test failed: {goog_src_name} must be an official dual-family google-ipranges-json source")
 PY
 
 python3 - <<'PY'
@@ -202,6 +237,8 @@ expected_urls = {
     "ip.cn-metowolf-ipv4": "https://raw.githubusercontent.com/metowolf/iplist/master/data/special/china.txt",
     "ip.gaoyifan-cn-ipv4": "https://raw.githubusercontent.com/gaoyifan/china-operator-ip/ip-lists/china.txt",
     "ip.gaoyifan-cn-ipv6": "https://raw.githubusercontent.com/gaoyifan/china-operator-ip/ip-lists/china6.txt",
+    "ip.google-cloud-exclude": "https://www.gstatic.com/ipranges/cloud.json",
+    "ip.google-official": "https://www.gstatic.com/ipranges/goog.json",
     "ip.iptoasn-ipv4": "https://iptoasn.com/data/ip2asn-v4-u32.tsv.gz",
     "ip.iptoasn-ipv6": "https://iptoasn.com/data/ip2asn-v6.tsv.gz",
 }
@@ -232,6 +269,11 @@ expected = {
     "IP-CIDR,203.0.113.0/24",
     "IP-CIDR,224.0.0.0/3",
     "IP-CIDR6,::/127",
+    "IP-CIDR6,::ffff:0.0.0.0/96",
+    "IP-CIDR6,64:ff9b::/96",
+    "IP-CIDR6,64:ff9b:1::/48",
+    "IP-CIDR6,100::/64",
+    "IP-CIDR6,2001:db8::/32",
     "IP-CIDR6,fc00::/7",
     "IP-CIDR6,fe80::/10",
     "IP-CIDR6,ff00::/8",
@@ -335,11 +377,6 @@ if "HOSTMYAPPLE" not in apple_rules["exclude"] and not any(
     p.startswith("^") for p in apple_rules["include"]
 ):
     raise SystemExit("test failed: apple discovery must anchor patterns to reject same-name impostors")
-google_rules = discovery["google"]
-if "FIBER" not in google_rules["exclude"] or "PEER" not in google_rules["exclude"]:
-    raise SystemExit("test failed: google discovery must exclude Google Fiber and peer/PNI networks")
-if r"^GOOGLE-2\b" not in google_rules["exclude"]:
-    raise SystemExit("test failed: google discovery must exclude AS19527 (GOOGLE-2 - Google LLC)")
 PY
 
 cp config/upstreams.json "$TMP_DIR/upstreams.bad-discovery.json"

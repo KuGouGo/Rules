@@ -7,6 +7,11 @@ DOMAIN,heartbeat.belkin.com
 DOMAIN-SUFFIX,oray.com
 DOMAIN-SUFFIX,orayimg.com
 DOMAIN-SUFFIX,dynv6.net
+DOMAIN-SUFFIX,ts.net
+DOMAIN-SUFFIX,quickconnect.cn
+DOMAIN-SUFFIX,quickconnect.to
+DOMAIN-SUFFIX,synology.me
+DOMAIN-REGEX,^(?:[^.]+\.)+internal$
 DOMAIN-REGEX,^(?:[^.]+\.)+lan$
 DOMAIN-REGEX,^(?:[^.]+\.)+local$
 DOMAIN-REGEX,^(?:[^.]+\.)+localhost$

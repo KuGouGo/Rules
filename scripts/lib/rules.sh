@@ -134,7 +134,7 @@ render_ip_plain_to_canonical_list() {
 }
 
 render_ip_plain_to_quanx_list() {
-  awk -v p="$3" '!/^[[:space:]]*(#|$)/ { v=$0; gsub(/\r$|^[[:space:]]+|[[:space:]]+$/,"",v); if(v!="") { line=(v~/:/?"IP6-CIDR":"IP-CIDR")","v","p; if(!seen[line]++) print line } }' "$1" > "$2"
+  python3 "$ROOT/scripts/tools/normalize-ip-rules.py" render-classical quanx "$1" "$2" --policy-tag "$3"
 }
 
 render_ip_plain_to_egern_yaml() { python3 "$ROOT/scripts/tools/normalize-ip-rules.py" render-egern "$1" "$2"; }
@@ -143,6 +143,15 @@ build_ip_json_from_plain() { SINGBOX_RULE_SET_VERSION="${SINGBOX_RULE_SET_VERSIO
 compile_ip_binary_dirs() {
   _compile_binary_dir "$1" "$2" "$4" '*.json' '.json' sing-box srs "sing-box IP compile" || return 1
   _compile_binary_dir "$1" "$3" "$4" '*.txt' '.txt' mihomo-ip mrs "mihomo IP compile"
+}
+
+build_ip_artifacts_from_plain_dir() {
+  local tmp_dir="$1" singbox_dir="$2" mihomo_dir="$3" jobs
+  ensure_sing_box; ensure_mihomo
+  rm -rf "$singbox_dir" "$mihomo_dir"; mkdir -p "$singbox_dir" "$mihomo_dir"
+  jobs="$(detect_compile_jobs)"
+  echo "IP binary compile jobs: $jobs"
+  compile_ip_binary_dirs "$tmp_dir" "$singbox_dir" "$mihomo_dir" "$jobs"
 }
 
 build_ip_artifacts_from_surge_dir() {

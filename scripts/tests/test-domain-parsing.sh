@@ -1047,6 +1047,149 @@ EOF
 }
 
 
+test_geo_cn_suffix_exclusion_and_single_label_tld() {
+  mkdir -p "$TMP_DIR/geo_suffix_excl/data" "$TMP_DIR/geo_suffix_excl/out"
+  cat > "$TMP_DIR/geo_suffix_excl/data/cn" <<'EOF'
+domain:cn
+domain:baidu.com
+EOF
+  cat > "$TMP_DIR/geo_suffix_excl/data/geolocation-cn" <<'EOF'
+include:cn
+EOF
+  cat > "$TMP_DIR/geo_suffix_excl/data/geolocation-!cn" <<'EOF'
+full:sub.baidu.com
+domain:cdn.baidu.com
+domain:google.cn
+domain:example.org
+EOF
+
+  python3 "$ROOT/scripts/tools/export-domain-rules.py" export \
+    "$TMP_DIR/geo_suffix_excl/data" \
+    "$TMP_DIR/geo_suffix_excl/out"
+
+  cat > "$TMP_DIR/geo_suffix_excl/expected.list" <<'EOF'
+DOMAIN-SUFFIX,google.cn
+DOMAIN-SUFFIX,example.org
+EOF
+  assert_file_equals \
+    "$TMP_DIR/geo_suffix_excl/expected.list" \
+    "$TMP_DIR/geo_suffix_excl/out/geolocation-!cn.list" \
+    "geolocation-!cn excludes subdomains of multi-label geolocation-cn suffixes but keeps subdomains of single-label TLDs"
+
+  python3 "$ROOT/scripts/tools/audit-dlc-data.py" \
+    "$TMP_DIR/geo_suffix_excl/data" \
+    >"$TMP_DIR/geo_suffix_excl/audit.stdout" \
+    2>"$TMP_DIR/geo_suffix_excl/audit.stderr"
+  grep -Fx "DLC data audit passed" "$TMP_DIR/geo_suffix_excl/audit.stdout" >/dev/null
+}
+
+test_custom_dir_batch_and_egern_empty_skip() {
+  mkdir -p "$TMP_DIR/custom_dir/src"
+  cat > "$TMP_DIR/custom_dir/src/sample.list" <<'EOF'
+# comment
+DOMAIN,a.example.com # inline comment
+DOMAIN-SUFFIX,example.org
+DOMAIN-REGEX,^time\.[^.]+\.com$
+EOF
+  cat > "$TMP_DIR/custom_dir/src/keyword-only.list" <<'EOF'
+DOMAIN-KEYWORD,onlykw
+EOF
+  cat > "$TMP_DIR/custom_dir/empty.list" <<'EOF'
+# comment only
+EOF
+
+  SINGBOX_RULE_SET_VERSION=4 \
+    python3 "$ROOT/scripts/tools/export-domain-rules.py" custom-dir \
+      "$TMP_DIR/custom_dir/src" \
+      "$TMP_DIR/custom_dir/canonical" \
+      "$TMP_DIR/custom_dir/stage" \
+      "$TMP_DIR/custom_dir/tmp" \
+      --binary-inputs \
+      >"$TMP_DIR/custom_dir/stdout" \
+      2>"$TMP_DIR/custom_dir/stderr"
+
+  grep -Fx "Building domain rules for sample: 3 rules (DOMAIN=1, SUFFIX=1, KEYWORD=0, REGEX=1)" \
+    "$TMP_DIR/custom_dir/stdout" >/dev/null
+  grep -Fx "Building domain rules for keyword-only: 1 rules (DOMAIN=0, SUFFIX=0, KEYWORD=1, REGEX=0)" \
+    "$TMP_DIR/custom_dir/stdout" >/dev/null
+  grep -Fx "DOMAIN-WILDCARD,time.*.com" "$TMP_DIR/custom_dir/stage/surge/sample.list" >/dev/null
+  grep -Fx "HOST-WILDCARD,time.*.com,sample" "$TMP_DIR/custom_dir/stage/quanx/sample.list" >/dev/null
+  grep -Fx "time.*.com" "$TMP_DIR/custom_dir/tmp/sample.mihomo.txt" >/dev/null
+  test -s "$TMP_DIR/custom_dir/canonical/sample.list"
+  test -s "$TMP_DIR/custom_dir/stage/egern/sample.yaml"
+  test -s "$TMP_DIR/custom_dir/tmp/sample.json"
+  test -s "$TMP_DIR/custom_dir/tmp/keyword-only.json"
+  assert_file_absent \
+    "$TMP_DIR/custom_dir/tmp/keyword-only.mihomo.txt" \
+    "custom-dir skips creating empty mihomo text for keyword-only list"
+  grep -Fx "custom domain list keyword-only has no DOMAIN/DOMAIN-SUFFIX entries; skip mihomo mrs" \
+    "$TMP_DIR/custom_dir/stderr" >/dev/null
+
+  python3 "$ROOT/scripts/tools/export-domain-rules.py" egern-yaml \
+    "$TMP_DIR/custom_dir/empty.list" \
+    "$TMP_DIR/custom_dir/empty.yaml" \
+    2>"$TMP_DIR/custom_dir/egern-empty.stderr"
+  assert_file_absent \
+    "$TMP_DIR/custom_dir/empty.yaml" \
+    "egern-yaml skips writing 0-byte file for empty input"
+  grep -Fq "warning: skipping empty artifact output:" "$TMP_DIR/custom_dir/egern-empty.stderr"
+}
+
+
+test_httpdns_cn_preserves_ads_while_cn_strips_them() {
+  mkdir -p "$TMP_DIR/httpdns/data" "$TMP_DIR/httpdns/out"
+  cat > "$TMP_DIR/httpdns/data/category-httpdns-cn" <<'EOF'
+domain:httpdns.aliyuncs.com @ads
+domain:httpdns.qq.com @ads
+EOF
+  cat > "$TMP_DIR/httpdns/data/cn" <<'EOF'
+domain:mainland.example
+include:category-httpdns-cn
+EOF
+  cat > "$TMP_DIR/httpdns/data/geolocation-cn" <<'EOF'
+include:cn
+EOF
+  cat > "$TMP_DIR/httpdns/data/geolocation-!cn" <<'EOF'
+domain:overseas.example
+EOF
+  cat > "$TMP_DIR/httpdns/policy.json" <<'EOF'
+{
+  "compatibility_replacements": {},
+  "geographic_roots": ["geolocation-!cn"],
+  "geolocation_cn": ["category-httpdns-cn"],
+  "geolocation_not_cn": [],
+  "output_renames": {
+    "category-httpdns-cn": "httpdns-cn",
+    "geolocation-!cn": "proxy"
+  },
+  "schema_version": 6,
+  "standalone": []
+}
+EOF
+
+  python3 "$ROOT/scripts/tools/export-domain-rules.py" export \
+    "$TMP_DIR/httpdns/data" \
+    "$TMP_DIR/httpdns/out" \
+    --publish-policy "$TMP_DIR/httpdns/policy.json"
+
+  cat > "$TMP_DIR/httpdns/expected-httpdns.list" <<'EOF'
+DOMAIN-SUFFIX,httpdns.aliyuncs.com
+DOMAIN-SUFFIX,httpdns.qq.com
+EOF
+  cat > "$TMP_DIR/httpdns/expected-cn.list" <<'EOF'
+DOMAIN-SUFFIX,mainland.example
+EOF
+  assert_file_equals \
+    "$TMP_DIR/httpdns/expected-httpdns.list" \
+    "$TMP_DIR/httpdns/out/httpdns-cn.list" \
+    "category-httpdns-cn preserves @ads-tagged HTTPDNS domains"
+  assert_file_equals \
+    "$TMP_DIR/httpdns/expected-cn.list" \
+    "$TMP_DIR/httpdns/out/cn.list" \
+    "cn still strips @ads-tagged HTTPDNS domains"
+}
+
+
 test_compile_jobs_override_validation
 test_export_alias_prefixes
 test_export_unknown_prefix_fails
@@ -1066,5 +1209,8 @@ test_domain_capability_summary
 test_mihomo_mrs_skip_summary
 test_classical_comments_preserve_hash_values
 test_mihomo_domain_text_generation
+test_geo_cn_suffix_exclusion_and_single_label_tld
+test_custom_dir_batch_and_egern_empty_skip
+test_httpdns_cn_preserves_ads_while_cn_strips_them
 
 echo "domain parsing tests passed"

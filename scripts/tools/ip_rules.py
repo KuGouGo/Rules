@@ -4,26 +4,10 @@ from __future__ import annotations
 import ipaddress
 import socket
 from bisect import bisect_right
-from dataclasses import dataclass
 from pathlib import Path
 
 IP_RULE_TYPES = {"IP-CIDR", "IP-CIDR6"}
 _AF4, _AF6 = socket.AF_INET, socket.AF_INET6
-
-
-@dataclass(frozen=True)
-class ParsedIpRule:
-    kind: str
-    network: ipaddress.IPv4Network | ipaddress.IPv6Network
-    line_no: int
-
-    @property
-    def value(self) -> str:
-        return str(self.network)
-
-    @property
-    def text(self) -> str:
-        return f"{self.kind},{self.network}"
 
 
 def strip_inline_comment(line: str) -> str:
@@ -109,7 +93,8 @@ def collapse_cidr_strings(values: list[str]) -> list[str]:
             invalid.append(cidr)
     if invalid:
         preview = ", ".join(repr(v) for v in invalid[:5])
-        raise ValueError(f"invalid CIDR source entries: {preview}{f' (and {len(invalid) - 5} more)' if len(invalid) > 5 else ''}")
+        more = f" (and {len(invalid) - 5} more)" if len(invalid) > 5 else ""
+        raise ValueError(f"invalid CIDR source entries: {preview}{more}")
     return intervals_to_cidrs(merge_intervals(v4), 4) + intervals_to_cidrs(merge_intervals(v6), 6)
 
 
@@ -167,13 +152,3 @@ def parse_classical_ip_intervals(path: Path, *, require_canonical: bool = True) 
         seen[canonical] = line_no
         rows.append((kind, ver, s, e, canonical, line_no))
     return rows, errors
-
-
-def parse_classical_ip_file(path: Path, *, require_canonical: bool = True) -> tuple[list[ParsedIpRule], list[str]]:
-    rows, errors = parse_classical_ip_intervals(path, require_canonical=require_canonical)
-    return [ParsedIpRule(k, ipaddress.ip_network(c, strict=False), ln) for k, _, _, _, c, ln in rows], errors
-
-
-def write_plain_cidrs(rules: list[ParsedIpRule], output_file: Path) -> None:
-    text = "\n".join(r.value for r in rules)
-    output_file.write_text(text + ("\n" if text else ""), encoding="utf-8")

@@ -62,11 +62,10 @@
     "rule_mappings": {
      "DOMAIN": "HOST",
      "DOMAIN-KEYWORD": "HOST-KEYWORD",
+     "DOMAIN-REGEX": "HOST-WILDCARD",
      "DOMAIN-SUFFIX": "HOST-SUFFIX"
     },
-    "unsupported_kinds": [
-     "DOMAIN-REGEX"
-    ]
+    "unsupported_kinds": []
    },
    "ip": {
     "compiler": "none",
@@ -115,11 +114,10 @@
     "rule_mappings": {
      "DOMAIN": "DOMAIN",
      "DOMAIN-KEYWORD": "DOMAIN-KEYWORD",
+     "DOMAIN-REGEX": "DOMAIN-WILDCARD",
      "DOMAIN-SUFFIX": "DOMAIN-SUFFIX"
     },
-    "unsupported_kinds": [
-     "DOMAIN-REGEX"
-    ]
+    "unsupported_kinds": []
    },
    "ip": {
     "compiler": "none",

@@ -323,4 +323,260 @@ assert_file_content \
   "$TMP_DIR/exclude-filtered.cidr.txt" \
   $'198.51.101.0/24\n203.0.113.128/25\n2001:db8:11::/48'
 
+# --- render-classical quanx ---
+python3 "$ROOT/scripts/tools/normalize-ip-rules.py" \
+  render-classical quanx \
+  "$TMP_DIR/custom-source.plain" \
+  "$TMP_DIR/custom-source.quanx" \
+  --policy-tag custom
+assert_file_content \
+  "$TMP_DIR/custom-source.quanx" \
+  $'IP-CIDR,192.168.1.0/24,custom\nIP6-CIDR,2001:db8::/32,custom'
+
+if python3 "$ROOT/scripts/tools/normalize-ip-rules.py" \
+  render-classical quanx \
+  "$TMP_DIR/custom-source.plain" \
+  "$TMP_DIR/custom-source-missing-tag.quanx" >/dev/null 2>&1; then
+  echo "test failed: render-classical quanx without --policy-tag must fail" >&2
+  exit 1
+fi
+
+# --- process-iptoasn ---
+cat > "$TMP_DIR/process-upstreams.json" <<'JSON'
+{
+  "asn_groups": {
+    "apple": [714],
+    "google": [15169]
+  },
+  "asn_discovery": {
+    "apple": {
+      "include": ["^APPLE-AS"],
+      "exclude": ["HOSTMYAPPLE"],
+      "max_auto_add": 2
+    },
+    "google": {
+      "include": ["^GOOGLE-AS"],
+      "exclude": [],
+      "max_auto_add": 2
+    }
+  },
+  "cn_exclude_registry_asns": [132203],
+  "ip": {
+    "iptoasn-ipv4": {
+      "health": {"family": "ipv4", "min_entries": 4, "min_raw_bytes": 10, "requirement": "required"}
+    },
+    "iptoasn-ipv6": {
+      "health": {"family": "ipv6", "min_entries": 2, "min_raw_bytes": 10, "requirement": "required"}
+    }
+  }
+}
+JSON
+
+cat > "$TMP_DIR/proc-v4.tsv" <<'TSV'
+3325256704	3325256959	132203	CN	TENCENT-NET-AP-CN
+3405803776	3405804031	714	US	APPLE-AS1
+3405804032	3405804287	6185	US	APPLE-AS2
+167904256	167904511	15169	US	GOOGLE-AS
+TSV
+gzip -c "$TMP_DIR/proc-v4.tsv" > "$TMP_DIR/proc-v4.tsv.gz"
+
+cat > "$TMP_DIR/proc-v6.tsv" <<'TSV'
+2001:db8:10::	2001:db8:10:ffff:ffff:ffff:ffff:ffff	132203	CN	TENCENT-NET-AP-CN
+2001:db8:20::	2001:db8:20:ffff:ffff:ffff:ffff:ffff	714	US	APPLE-AS1
+2001:db8:30::	2001:db8:30:ffff:ffff:ffff:ffff:ffff	15169	US	GOOGLE-AS
+TSV
+
+# non-official CN includes AS132203 range (198.51.100.0/24, 2001:db8:10::/48) + normal CN (198.51.101.0/24)
+# plus half of Apple's 203.0.113.0/24 (203.0.113.0/25) to verify CN subtraction from service ASN groups!
+cat > "$TMP_DIR/proc-non-off.cidr.txt" <<'CIDRS'
+198.51.100.0/23
+203.0.113.0/25
+2001:db8:10::/47
+CIDRS
+
+# official CN includes 198.51.100.0/25 (must be preserved even though AS132203 is excluded from non-official)
+cat > "$TMP_DIR/proc-off.cidr.txt" <<'CIDRS'
+198.51.100.0/25
+CIDRS
+
+mkdir -p "$TMP_DIR/proc-groups"
+python3 "$ROOT/scripts/tools/normalize-ip-rules.py" \
+  process-iptoasn \
+  --config "$TMP_DIR/process-upstreams.json" \
+  --snapshots "iptoasn-ipv4=$TMP_DIR/proc-v4.tsv.gz" "iptoasn-ipv6=$TMP_DIR/proc-v6.tsv" \
+  --non-official-cn "$TMP_DIR/proc-non-off.cidr.txt" \
+  --official-cn "$TMP_DIR/proc-off.cidr.txt" \
+  --cn-output "$TMP_DIR/proc-groups/cn.cidr.txt" \
+  --effective-asn-output "$TMP_DIR/proc-effective.json" \
+  --group-output-dir "$TMP_DIR/proc-groups" \
+  >"$TMP_DIR/proc.stdout"
+
+if ! grep -Fq "iptoasn snapshot health gate: iptoasn-ipv4 lines=4/4" "$TMP_DIR/proc.stdout"; then
+  echo "test failed: process-iptoasn missing health gate log" >&2
+  cat "$TMP_DIR/proc.stdout" >&2
+  exit 1
+fi
+if ! grep -Fq "asn groups effective: apple seed=1 discovered=1 effective=2" "$TMP_DIR/proc.stdout"; then
+  echo "test failed: process-iptoasn missing effective ASN summary" >&2
+  cat "$TMP_DIR/proc.stdout" >&2
+  exit 1
+fi
+
+assert_file_content \
+  "$TMP_DIR/proc-groups/cn.cidr.txt" \
+  $'198.51.100.0/25\n198.51.101.0/24\n203.0.113.0/25\n2001:db8:11::/48'
+# Apple had 203.0.113.0/24 (AS714) + 203.0.114.0/24 (discovered AS6185) + 2001:db8:20::/48;
+# CN had 203.0.113.0/25 so Apple must have 203.0.113.128/25 + 203.0.114.0/24 + 2001:db8:20::/48 (zero CN overlap)
+assert_file_content \
+  "$TMP_DIR/proc-groups/apple.cidr.txt" \
+  $'203.0.113.128/25\n203.0.114.0/24\n2001:db8:20::/48'
+assert_file_content \
+  "$TMP_DIR/proc-groups/google.cidr.txt" \
+  $'10.2.4.0/24\n2001:db8:30::/48'
+
+python3 - "$TMP_DIR/proc-effective.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+assert data["groups"]["apple"] == {"seed": [714], "discovered": [6185], "effective": [714, 6185]}
+assert data["groups"]["google"] == {"seed": [15169], "discovered": [], "effective": [15169]}
+PY
+
+# Health gate failure on truncated snapshot
+head -n 1 "$TMP_DIR/proc-v4.tsv" > "$TMP_DIR/proc-v4-short.tsv"
+if python3 "$ROOT/scripts/tools/normalize-ip-rules.py" \
+  process-iptoasn \
+  --config "$TMP_DIR/process-upstreams.json" \
+  --snapshots "iptoasn-ipv4=$TMP_DIR/proc-v4-short.tsv" \
+  --official-cn "$TMP_DIR/proc-off.cidr.txt" \
+  --cn-output "$TMP_DIR/proc-short-cn.cidr.txt" \
+  --effective-asn-output "$TMP_DIR/proc-short-eff.json" \
+  --group-output-dir "$TMP_DIR/proc-short-groups" >/dev/null 2>&1; then
+  echo "test failed: process-iptoasn must fail on truncated snapshot" >&2
+  exit 1
+fi
+
+# Family mismatch failure (IPv6 row inside ipv4 snapshot)
+cat > "$TMP_DIR/proc-v4-badfam.tsv" <<'TSV'
+2001:db8:20::	2001:db8:20:ffff:ffff:ffff:ffff:ffff	714	US	APPLE-AS1
+167904256	167904511	15169	US	GOOGLE-AS
+167904512	167904767	15169	US	GOOGLE-AS
+167904768	167905023	15169	US	GOOGLE-AS
+TSV
+if python3 "$ROOT/scripts/tools/normalize-ip-rules.py" \
+  process-iptoasn \
+  --config "$TMP_DIR/process-upstreams.json" \
+  --snapshots "iptoasn-ipv4=$TMP_DIR/proc-v4-badfam.tsv" \
+  --official-cn "$TMP_DIR/proc-off.cidr.txt" \
+  --cn-output "$TMP_DIR/proc-badfam-cn.cidr.txt" \
+  --effective-asn-output "$TMP_DIR/proc-badfam-eff.json" \
+  --group-output-dir "$TMP_DIR/proc-badfam-groups" >/dev/null 2>&1; then
+  echo "test failed: process-iptoasn must reject family mismatch in snapshot" >&2
+  exit 1
+fi
+
+# --- render-dir ---
+python3 "$ROOT/scripts/tools/normalize-ip-rules.py" \
+  render-dir \
+  "$TMP_DIR/proc-groups" \
+  "$TMP_DIR/render-canonical" \
+  "$TMP_DIR/render-surge" \
+  "$TMP_DIR/render-quanx" \
+  "$TMP_DIR/render-egern" \
+  --binary-input-dir "$TMP_DIR/render-bin" \
+  --names apple google
+
+assert_file_content \
+  "$TMP_DIR/render-canonical/google.list" \
+  $'IP-CIDR,10.2.4.0/24\nIP-CIDR6,2001:db8:30::/48'
+assert_file_content \
+  "$TMP_DIR/render-surge/google.list" \
+  $'IP-CIDR,10.2.4.0/24,no-resolve\nIP-CIDR6,2001:db8:30::/48,no-resolve'
+assert_file_content \
+  "$TMP_DIR/render-quanx/google.list" \
+  $'IP-CIDR,10.2.4.0/24,google\nIP6-CIDR,2001:db8:30::/48,google'
+assert_file_content \
+  "$TMP_DIR/render-egern/google.yaml" \
+  $'no_resolve: true\n\nip_cidr_set:\n  - \'10.2.4.0/24\'\n\nip_cidr6_set:\n  - \'2001:db8:30::/48\''
+assert_file_content \
+  "$TMP_DIR/render-bin/google.txt" \
+  $'10.2.4.0/24\n2001:db8:30::/48'
+assert_file_content \
+  "$TMP_DIR/render-bin/google.json" \
+  '{"version":4,"rules":[{"ip_cidr":["10.2.4.0/24","2001:db8:30::/48"]}]}'
+
+# --- custom-dir ---
+mkdir -p "$TMP_DIR/custom-src"
+cat > "$TMP_DIR/custom-src/myip.list" <<'CIDRS'
+IP-CIDR,192.0.2.0/25
+IP-CIDR,192.0.2.128/25
+IP-CIDR6,2001:db8::/32
+CIDRS
+
+python3 "$ROOT/scripts/tools/normalize-ip-rules.py" \
+  custom-dir \
+  "$TMP_DIR/custom-src" \
+  "$TMP_DIR/custom-canonical" \
+  "$TMP_DIR/custom-stage" \
+  "$TMP_DIR/custom-tmp" \
+  --binary-inputs \
+  >"$TMP_DIR/custom-dir.stdout"
+
+assert_file_content \
+  "$TMP_DIR/custom-dir.stdout" \
+  'Building IP rules for myip: 2 CIDRs (IPv4=1, IPv6=1)'
+assert_file_content \
+  "$TMP_DIR/custom-canonical/myip.list" \
+  $'IP-CIDR,192.0.2.0/24\nIP-CIDR6,2001:db8::/32'
+assert_file_content \
+  "$TMP_DIR/custom-stage/surge/myip.list" \
+  $'IP-CIDR,192.0.2.0/24,no-resolve\nIP-CIDR6,2001:db8::/32,no-resolve'
+assert_file_content \
+  "$TMP_DIR/custom-stage/quanx/myip.list" \
+  $'IP-CIDR,192.0.2.0/24,myip\nIP6-CIDR,2001:db8::/32,myip'
+assert_file_content \
+  "$TMP_DIR/custom-stage/egern/myip.yaml" \
+  $'no_resolve: true\n\nip_cidr_set:\n  - \'192.0.2.0/24\'\n\nip_cidr6_set:\n  - \'2001:db8::/32\''
+assert_file_content \
+  "$TMP_DIR/custom-tmp/myip.txt" \
+  $'192.0.2.0/24\n2001:db8::/32'
+assert_file_content \
+  "$TMP_DIR/custom-tmp/myip.json" \
+  '{"version":4,"rules":[{"ip_cidr":["192.0.2.0/24","2001:db8::/32"]}]}'
+
+# --- google-ipranges-json & subtract ---
+cat > "$TMP_DIR/goog.json" <<'JSON'
+{
+  "prefixes": [
+    {"ipv4Prefix": "8.8.8.0/24"},
+    {"ipv4Prefix": "34.0.0.0/16"},
+    {"ipv6Prefix": "2001:4860::/32"},
+    {"ipv6Prefix": "2600:1900::/32"}
+  ]
+}
+JSON
+cat > "$TMP_DIR/cloud.json" <<'JSON'
+{
+  "prefixes": [
+    {"ipv4Prefix": "34.0.0.0/16"},
+    {"ipv6Prefix": "2600:1900::/32"}
+  ]
+}
+JSON
+python3 "$ROOT/scripts/tools/normalize-ip-rules.py" single google-ipranges-json "$TMP_DIR/goog.json" "$TMP_DIR/goog.cidr.txt"
+python3 "$ROOT/scripts/tools/normalize-ip-rules.py" single google-ipranges-json "$TMP_DIR/cloud.json" "$TMP_DIR/cloud.cidr.txt"
+assert_file_content "$TMP_DIR/goog.cidr.txt" $'8.8.8.0/24\n34.0.0.0/16\n2001:4860::/32\n2600:1900::/32'
+
+printf '8.8.8.128/25\n' > "$TMP_DIR/cn-sub.cidr.txt"
+python3 "$ROOT/scripts/tools/normalize-ip-rules.py" subtract \
+  "$TMP_DIR/google-fp.cidr.txt" \
+  --base "$TMP_DIR/goog.cidr.txt" \
+  --exclude "$TMP_DIR/cloud.cidr.txt" "$TMP_DIR/cn-sub.cidr.txt"
+assert_file_content "$TMP_DIR/google-fp.cidr.txt" $'8.8.8.0/25\n2001:4860::/32'
+
+printf '{"prefixes":[{"ipv4Prefix":"not-a-cidr"}]}\n' > "$TMP_DIR/bad-goog.json"
+if python3 "$ROOT/scripts/tools/normalize-ip-rules.py" single google-ipranges-json "$TMP_DIR/bad-goog.json" "$TMP_DIR/bad-goog.out" >/dev/null 2>&1; then
+  echo "test failed: invalid google-ipranges-json prefix should fail" >&2
+  exit 1
+fi
+
 echo "ip normalization tests passed"

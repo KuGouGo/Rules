@@ -92,7 +92,7 @@ rule-providers:
 
 ## 规则说明
 
-> 所有域名规则均已剔除广告与统计域名，避免广告流量误走代理。
+> 除专门用于拦截的 `domain/httpdns-cn` 外，其余域名规则均已剔除广告与统计域名，避免广告流量误走代理。
 
 ### 1. 基础规则
 
@@ -102,7 +102,7 @@ rule-providers:
 | `domain/proxy` | 境外常见网站与服务域名总集 | 代理 |
 | `domain/proxy@cn` | 境外服务设在国内的可直连域名（不含已在 `domain/cn` 中的条目） | 直连（置于 `domain/proxy` 之前） |
 | `domain/private` | 局域网、本机与路由器等内网域名 | 直连 |
-| `domain/fakeip-filter` | Fake-IP 跳过列表（局域网设备、系统时间同步、网络检测、游戏语音及本地登录回调域名，开启 Fake-IP 时用于返回真实 IP） | Fake-IP 过滤 / 直连 |
+| `domain/fakeip-filter` | Fake-IP 跳过列表（局域网设备、系统时间同步、网络检测、游戏语音及本地登录回调域名）。mihomo（`fake-ip-filter` rule-provider）与 sing-box DNS 规则可直接订阅返回真实 IP；Surge 中 `RULE-SET` 仅作用于分流，跳过 Fake-IP 解析仍需在 `[General]` 中配置 `always-real-ip` | Fake-IP 过滤 / 直连 |
 | `ip/cn` | 中国大陆 IPv4 / IPv6 地址段。融合多源国内运营商路由并补齐云上贵州等大陆落地网段，同时排除中资云厂商海外机房 IP，避免香港、新加坡等境外节点误判为直连 | 直连 |
 | `ip/private` | 局域网、本机环回与保留内网 IP 地址段 | 直连 |
 
@@ -114,6 +114,7 @@ rule-providers:
 | `domain/media` | 海外综合流媒体、影视、音乐与娱乐平台合集 | 代理（置于 `netflix`、`youtube` 等独立流媒体规则**之后**作为兜底） |
 | `domain/games` | 海外主机、PC 与手游平台（PlayStation、Xbox、Nintendo、Roblox、EA、暴雪、拳头、育碧等） | 代理（置于 `games-download` 与 `steam@cn` **之后**） |
 | `domain/games-download` | 主流游戏平台客户端与更新包下载域名（Steam、Epic、PlayStation、Xbox、暴雪、EA 等，不含商店与登录页） | **直连（建议放在游戏规则最前面）**，跑满本地宽带且省流量 |
+| `domain/scholar` | 国际学术文献与科研数据库合集（IEEE、Springer、Elsevier、arXiv 等） | 代理（高校校园网可设直连，校外走代理） |
 
 ### 3. 常用独立服务规则
 
@@ -122,9 +123,12 @@ rule-providers:
 | 规则 | 说明 | 建议策略与位置 |
 | --- | --- | --- |
 | `domain/bilibili` | 哔哩哔哩完整域名（主站、客户端、视频及港澳台/东南亚相关域名） | 独立分组（日常直连，看港澳台番剧切港台节点；置于 `domain/cn` **之前**） |
+| `domain/httpdns-cn` | 国内主流 App HTTPDNS 接口域名（阿里、腾讯、百度、字节等） | 按需 `REJECT` 拦截（置于最前，防止国内 App 绕过域名/Fake-IP 分流） |
+| `domain/apple-music` | Apple Music 流媒体音乐域名 | 代理（跨区订阅节点；置于 `apple` 系列规则**之前**） |
 | `domain/apple-tvplus` | Apple TV+ 影视服务与视频流域名 | 代理（解锁地区节点；置于 `apple` 系列规则**之前**） |
 | `domain/apple-intelligence` | Apple Intelligence 与 Siri 云端推理相关域名 | 代理（支持地区节点；置于 `apple` **之前**） |
 | `domain/apple-apns` | Apple 系统消息推送域名 | 直连（置于 `apple` **之前**） |
+| `domain/github-copilot` | GitHub Copilot 代码补全与工作区域名 | 代理（低延迟节点；置于 `github`、`microsoft` **之前**） |
 | `domain/onedrive` | 微软 OneDrive 个人云盘域名 | 按需直连或代理（置于 `microsoft` **之前**） |
 | `domain/bing` | 微软必应搜索域名，固定海外节点可避免跳转国内版 | 代理（置于 `microsoft` 系列规则**之前**） |
 | `domain/google-fcm` | Google 消息推送（FCM）域名，单独直连或固定节点可减少安卓推送断连 | 直连或稳定节点（置于 `google` 系列规则**之前**） |
@@ -133,9 +137,9 @@ rule-providers:
 
 其他已发布的独立服务域名规则：
 
-- **AI 平台**：`anthropic`、`openai`、`xai`
-- **常用生态与工具**：`apple`、`icloud`、`google`、`microsoft`、`github`、`cloudflare`、`oracle`、`paypal`、`speedtest`
-- **影音娱乐**：`youtube`、`netflix`、`disney`、`primevideo`、`hbo`、`spotify`、`tiktok`、`bahamut`、`emby`
+- **AI 平台**：`anthropic`、`openai`、`xai`、`cursor`、`perplexity`
+- **常用生态与工具**：`apple`、`icloud`、`google`、`microsoft`、`github`、`docker`、`jetbrains`、`cloudflare`、`oracle`、`paypal`、`speedtest`
+- **影音娱乐**：`youtube`、`netflix`、`disney`、`primevideo`、`hbo`、`spotify`、`tiktok`、`twitch`、`pixiv`、`bahamut`、`emby`
 - **社交与游戏**：`telegram`、`discord`、`twitter`、`facebook`、`instagram`、`whatsapp`、`reddit`、`steam`、`epicgames`
 
 ### 4. 服务专用 IP 规则
@@ -148,8 +152,8 @@ rule-providers:
 | `ip/netflix` | Netflix 视频流与 `fast.com` 测速 IP |
 | `ip/facebook` | Facebook、Instagram、Messenger 及 WhatsApp 语音/视频通话 IP |
 | `ip/twitter` | X（Twitter）客户端与媒体连接 IP |
-| `ip/google` | Google 核心服务 IP |
-| `ip/apple` | Apple 核心服务 IP |
+| `ip/google` | Google 官方第一方核心服务 IP（基于官方 `goog.json` 剔除 GCP 第三方客户云主机段） |
+| `ip/apple` | Apple 海外核心服务 IP（已剔除云上贵州等大陆直连网段，可安全置于 ip/cn 之前） |
 | `ip/cloudflare` | Cloudflare 官方节点 IP（因大量国内外网站共用 Cloudflare，仅建议有特定路由需求时按需使用，勿盲目全局代理） |
 
 ### 5. 推荐分流顺序
@@ -157,14 +161,15 @@ rule-providers:
 > 原则：越精细的特例和国内直连子集越靠前，大厂、场景兜底与地理规则依次靠后，最后放置 IP 规则与兜底策略。
 
 ```text
-1. 局域网与私有地址：domain/private、ip/private（直连）
+1. 局域网与私有地址（及可选拦截）：domain/private、ip/private（直连）；domain/httpdns-cn（按需 REJECT）
 2. 游戏大文件下载：domain/games-download（直连）
-3. 细分独立服务：domain/apple-tvplus、domain/apple-intelligence、domain/apple-apns、
-                domain/google-gemini、domain/google-fcm、domain/onedrive、domain/bing
+3. 细分独立服务：domain/apple-music、domain/apple-tvplus、domain/apple-intelligence、domain/apple-apns、
+                domain/github-copilot、domain/google-gemini、domain/google-fcm、domain/onedrive、domain/bing
 4. 大厂国内直连子集：domain/apple@cn、domain/google@cn、domain/microsoft@cn、domain/steam@cn（直连）
-5. 按需切换服务：domain/bilibili（独立分组，默认直连，看港澳台番剧切港台节点）
-6. 独立境外服务：domain/openai、domain/anthropic、domain/netflix、domain/youtube、
-                domain/telegram、domain/apple、domain/google、domain/microsoft、domain/steam 等
+5. 按需切换服务：domain/bilibili（独立分组，默认直连，看港澳台番剧切港台节点）、domain/scholar（校内直连 / 校外代理）
+6. 独立境外服务：domain/openai、domain/anthropic、domain/cursor、domain/perplexity、domain/docker、domain/jetbrains、
+                domain/netflix、domain/youtube、domain/twitch、domain/pixiv、domain/telegram、
+                domain/apple、domain/google、domain/microsoft、domain/steam 等
 7. 场景兜底分类：domain/ai、domain/games、domain/media
 8. 地理域名分流：domain/proxy@cn（直连）→ domain/proxy（代理）→ domain/cn（直连）
 9. IP 规则与兜底：ip/telegram、ip/netflix、ip/facebook、ip/twitter、ip/google、ip/apple（按需）→ ip/cn（直连）→ 兜底策略
