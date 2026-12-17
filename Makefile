@@ -13,7 +13,7 @@ help:
 	@echo "  make test              Run all repository test scripts (includes the Python suite)"
 	@echo "  make test-python       Run only the Python unit test suite"
 	@echo "  make validate          Run lint and tests"
-	@echo "  make build-custom-rules      Build custom rules and binary artifacts (Linux only)"
+	@echo "  make build-custom-rules      Build custom rules and binary artifacts (Linux and macOS)"
 	@echo "  make build-custom-rules-text Build custom text artifacts without downloading binary compilers"
 	@echo "  make clean             Remove generated artifacts and temporary files"
 
@@ -24,6 +24,14 @@ lint: check-runtime lint-shell lint-python lint-config lint-rules
 
 lint-shell:
 	bash -n $(SHELL_SCRIPTS)
+	@failed=0; \
+	for script in scripts/commands/*.sh scripts/tests/*.sh; do \
+		if [ ! -x "$$script" ]; then \
+			echo "script is not executable (run chmod +x): $$script" >&2; \
+			failed=1; \
+		fi; \
+	done; \
+	exit $$failed
 	@if command -v shellcheck >/dev/null 2>&1; then \
 		shellcheck $(SHELL_SCRIPTS); \
 	elif [ "$(REQUIRE_SHELLCHECK)" = "1" ]; then \

@@ -4,7 +4,15 @@
 : "${BIN_DIR:=$ROOT/.bin}"
 
 SING_BOX_VERSION="1.14.9"
+SING_BOX_SHA256_LINUX_AMD64="24cadd90f6907ea0c5786a7dd61a3bfc1aa6b6fd0c4455fcf8737b57f6018f33"
+SING_BOX_SHA256_LINUX_ARM64="4b5430e10694163a03abe0781213a4e1d9120394c21b65edcd6337d1b3a0d505"
+SING_BOX_SHA256_DARWIN_AMD64="fd04b6a862e146e63d0669d2f94d390e128023a6a0290f25a16f243457d1a4c6"
+SING_BOX_SHA256_DARWIN_ARM64="eabde74438348b7e4566515eb76a7b575578fd38578189ecbd98586e50c462b5"
 MIHOMO_VERSION="1.19.35"
+MIHOMO_SHA256_LINUX_AMD64="798912cbd19709af3851cfa774870c60750f6475d78dbf3379b56c68cd81ed6f"
+MIHOMO_SHA256_LINUX_ARM64="c905e5b269be631c0b0335ea23e26693d168f01ffc6bedcd818f6e7fa86fcf94"
+MIHOMO_SHA256_DARWIN_AMD64="59d6ff6d2e9d38ea5716e430edb400c3492eafb4e9e3eda6b3d933dd5f6f6147"
+MIHOMO_SHA256_DARWIN_ARM64="82964a173f0c8741e22cf361dd9b78da1e8840c02ec0a1af6b5aa849a684aed7"
 
 export GIT_HTTP_LOW_SPEED_LIMIT=${GIT_HTTP_LOW_SPEED_LIMIT:-1000}
 export GIT_HTTP_LOW_SPEED_TIME=${GIT_HTTP_LOW_SPEED_TIME:-60}
@@ -125,12 +133,38 @@ probe_matches_version() {
 
 tool_is_ready() { [ -x "$BIN_DIR/$1" ] && probe_matches_version "$1" "$(tool_version_probe "$1" "$BIN_DIR/$1")" "$2"; }
 
+expected_tool_sha256() {
+  local tool="$1" platform="$2" digest=""
+  case "${tool}:${platform}" in
+    sing-box:linux-amd64) digest="$SING_BOX_SHA256_LINUX_AMD64" ;;
+    sing-box:linux-arm64) digest="$SING_BOX_SHA256_LINUX_ARM64" ;;
+    sing-box:darwin-amd64) digest="$SING_BOX_SHA256_DARWIN_AMD64" ;;
+    sing-box:darwin-arm64) digest="$SING_BOX_SHA256_DARWIN_ARM64" ;;
+    mihomo:linux-amd64) digest="$MIHOMO_SHA256_LINUX_AMD64" ;;
+    mihomo:linux-arm64) digest="$MIHOMO_SHA256_LINUX_ARM64" ;;
+    mihomo:darwin-amd64) digest="$MIHOMO_SHA256_DARWIN_AMD64" ;;
+    mihomo:darwin-arm64) digest="$MIHOMO_SHA256_DARWIN_ARM64" ;;
+    *)
+      echo "no pinned SHA-256 digest for $tool on $platform" >&2
+      return 1
+      ;;
+  esac
+  if [ -z "$digest" ]; then
+    echo "empty pinned SHA-256 digest for $tool on $platform" >&2
+    return 1
+  fi
+  printf '%s' "$digest"
+}
+
 ensure_tool() {
   local tool="$1" version="$2" repo="$3" pattern="$4" fmt="$5"
-  local os arch platform asset archive temp_bin pkg="" probe
+  local os arch platform asset archive temp_bin pkg="" probe expected_sha actual_sha
   setup_tool_cache
   os="$(require_non_windows_shell)"
-  if [ "$os" != "linux" ]; then echo "binary tools only ship linux assets: $tool on $os is unsupported" >&2; return 1; fi
+  case "$os" in
+    linux|darwin) ;;
+    *) echo "binary tools only ship linux and darwin assets: $tool on $os is unsupported" >&2; return 1 ;;
+  esac
   arch="$(detect_arch)"
   platform="${os}-${arch}"
   if tool_is_ready "$tool" "$version"; then return 0; fi
@@ -140,6 +174,13 @@ ensure_tool() {
   temp_bin="$BIN_DIR/$tool.download"
   discard_dl() { rm -f "$temp_bin" "$archive"; if [ -n "$pkg" ]; then rm -rf "${BIN_DIR:?}/$pkg"; fi; }
   if ! download_file "https://github.com/${repo}/releases/download/v${version}/${asset}" "$archive"; then discard_dl; return 1; fi
+  if ! expected_sha="$(expected_tool_sha256 "$tool" "$platform")"; then discard_dl; return 1; fi
+  if ! actual_sha="$(sha256_file "$archive")"; then discard_dl; return 1; fi
+  if [ "$actual_sha" != "$expected_sha" ]; then
+    echo "SHA-256 mismatch for $tool ($asset): expected $expected_sha, got $actual_sha" >&2
+    discard_dl
+    return 1
+  fi
   if [ "$fmt" = "tar.gz" ]; then
     pkg="${tool}-${version}-${platform}"
     rm -rf "${BIN_DIR:?}/$pkg"

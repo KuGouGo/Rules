@@ -117,7 +117,11 @@ git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 mkdir -p .git/objects/info
 git -C "$ROOT" rev-parse --path-format=absolute --git-path objects > .git/objects/info/alternates
-git -C "$ROOT" fetch -q origin '+refs/heads/*:refs/remotes/origin/*'
+if [ "$(git -C "$ROOT" rev-parse --is-shallow-repository 2>/dev/null || echo false)" = "true" ]; then
+  git -C "$ROOT" fetch -q --depth=1 origin '+refs/heads/*:refs/remotes/origin/*'
+else
+  git -C "$ROOT" fetch -q origin '+refs/heads/*:refs/remotes/origin/*'
+fi
 
 current_main_sha="$(git -C "$ROOT" rev-parse --verify 'origin/main^{commit}')"
 if [ "$SOURCE_SHA" != "$current_main_sha" ]; then
