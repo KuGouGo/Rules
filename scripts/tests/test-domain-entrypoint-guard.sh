@@ -4,13 +4,24 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 
+# shellcheck source=scripts/lib/rules.sh
+source "$ROOT/scripts/lib/rules.sh"
+
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 TRACE_TEST="$TMP_DIR/test.trace"
 TRACE_BUILD="$TMP_DIR/build.trace"
 
-required_text_commands=(
+required_wrapper_commands=(
+  normalize-classical
+  surge-list
+  quanx-list
+  egern-yaml
+  text-platform-dirs
+)
+
+required_individual_build_commands=(
   normalize-classical
   surge-list
   quanx-list
@@ -28,17 +39,6 @@ assert_trace_contains() {
     cat "$trace_file" >&2
     exit 1
   fi
-}
-
-collect_filtered_trace() {
-  local trace_file="$1"
-  local output_file="$2"
-  : > "$output_file"
-  for command in "${required_text_commands[@]}"; do
-    if grep -Fxq "$command" "$trace_file"; then
-      printf '%s\n' "$command" >> "$output_file"
-    fi
-  done
 }
 
 assert_wrapper_calls_cli() {
@@ -69,25 +69,37 @@ assert_wrapper_calls_cli() {
   fi
 }
 
-RULES_TRACE_DOMAIN_CLI_FILE="$TRACE_TEST" ./scripts/tests/test-domain-parsing.sh >/dev/null
+FIXTURE_MIXED="$ROOT/scripts/tests/fixtures/domain/input/mixed.list"
+mkdir -p "$TMP_DIR/wrapper-input" "$TMP_DIR/wrapper-out/surge" "$TMP_DIR/wrapper-out/quanx" "$TMP_DIR/wrapper-out/egern"
+
+RULES_TRACE_DOMAIN_CLI_FILE="$TRACE_TEST" \
+  normalize_custom_domain_source "$FIXTURE_MIXED" "$TMP_DIR/wrapper-input/mixed.list"
+RULES_TRACE_DOMAIN_CLI_FILE="$TRACE_TEST" \
+  render_surge_domain_ruleset_from_rules "$TMP_DIR/wrapper-input/mixed.list" "$TMP_DIR/mixed.surge.list" 2>/dev/null
+RULES_TRACE_DOMAIN_CLI_FILE="$TRACE_TEST" \
+  render_quanx_domain_ruleset_from_rules "$TMP_DIR/wrapper-input/mixed.list" "$TMP_DIR/mixed.quanx.list" mixed 2>/dev/null
+RULES_TRACE_DOMAIN_CLI_FILE="$TRACE_TEST" \
+  render_egern_domain_ruleset_from_rules "$TMP_DIR/wrapper-input/mixed.list" "$TMP_DIR/mixed.egern.yaml"
+RULES_TRACE_DOMAIN_CLI_FILE="$TRACE_TEST" \
+  render_domain_rule_dir_to_text_platform_dirs \
+    "$TMP_DIR/wrapper-input" \
+    "$TMP_DIR/wrapper-out/surge" \
+    "$TMP_DIR/wrapper-out/quanx" \
+    "$TMP_DIR/wrapper-out/egern"
+
+for command in "${required_wrapper_commands[@]}"; do
+  assert_trace_contains "$TRACE_TEST" "$command" "rules.sh wrappers"
+done
+
 RULES_TRACE_DOMAIN_CLI_FILE="$TRACE_BUILD" \
   RULES_ARTIFACT_ROOT="$TMP_DIR/output" \
   RULES_BUILD_CUSTOM_TEXT_ONLY=1 \
   ./scripts/commands/build-custom-rules.sh >/dev/null
 
-for command in "${required_text_commands[@]}"; do
-  assert_trace_contains "$TRACE_TEST" "$command" "test-domain-parsing"
-  assert_trace_contains "$TRACE_BUILD" "$command" "build-custom"
-done
-
-TEST_FILTERED_TRACE="$TMP_DIR/test.filtered"
-BUILD_FILTERED_TRACE="$TMP_DIR/build.filtered"
-collect_filtered_trace "$TRACE_TEST" "$TEST_FILTERED_TRACE"
-collect_filtered_trace "$TRACE_BUILD" "$BUILD_FILTERED_TRACE"
-
-if ! diff -u "$TEST_FILTERED_TRACE" "$BUILD_FILTERED_TRACE"; then
-  echo "test failed: test-domain-parsing and build-custom do not share the same text-platform CLI entrypoints" >&2
-  exit 1
+if ! grep -Fxq "custom-dir" "$TRACE_BUILD"; then
+  for command in "${required_individual_build_commands[@]}"; do
+    assert_trace_contains "$TRACE_BUILD" "$command" "build-custom"
+  done
 fi
 
 assert_wrapper_calls_cli "normalize_custom_domain_source" "normalize-classical"

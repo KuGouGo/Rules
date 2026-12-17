@@ -144,7 +144,7 @@ class DiscoverAsnGroupsTest(unittest.TestCase):
             payload = json.loads(output.read_text(encoding="utf-8"))
             self.assertEqual(payload["groups"]["apple"]["discovered"], [])
             self.assertEqual(payload["groups"]["facebook"]["discovered"], [])
-            self.assertEqual(payload["groups"]["google"]["discovered"], [])
+            self.assertNotIn("google", payload["groups"])
             self.assertEqual(payload["groups"]["netflix"]["discovered"], [])
             self.assertNotIn("telegram", payload["groups"])
             self.assertEqual(payload["groups"]["twitter"]["discovered"], [])

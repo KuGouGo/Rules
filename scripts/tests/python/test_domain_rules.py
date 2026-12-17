@@ -1,37 +1,34 @@
+import tempfile
 import unittest
-from collections import Counter
+from pathlib import Path
 
 import _paths
-from domain_rules import normalized_semantic_entries
 from domain_rules import (
     ParsedDomainRule,
+    capability_supports_domain_rule,
     compact_domain_rules,
-    domain_rule_is_covered,
     domain_value_errors,
+    glob_wildcards_from_regex,
+    has_suffix_ancestor,
     mihomo_wildcard_from_regex,
     normalize_domain_value,
+    parse_classical_domain_file,
+    render_classical_domain_lines,
+    strip_inline_comment,
 )
-
-
-def semantic_entries(rules):
-    return normalized_semantic_entries(
-        Counter((rule.kind, rule.value) for rule in rules)
-    )
+from platform_capabilities import load_platform_capabilities
 
 
 class DomainRulesTest(unittest.TestCase):
-    def test_domain_rule_semantic_coverage(self):
-        covering = {
-            ("DOMAIN-SUFFIX", "example.com"),
-            ("DOMAIN", "exact.example.net"),
-            ("DOMAIN-KEYWORD", "keyword"),
-        }
-        self.assertTrue(domain_rule_is_covered("DOMAIN", "api.example.com", covering))
-        self.assertTrue(domain_rule_is_covered("DOMAIN-SUFFIX", "cdn.example.com", covering))
-        self.assertTrue(domain_rule_is_covered("DOMAIN", "exact.example.net", covering))
-        self.assertTrue(domain_rule_is_covered("DOMAIN-KEYWORD", "keyword", covering))
-        self.assertFalse(domain_rule_is_covered("DOMAIN", "api.notexample.com", covering))
-        self.assertFalse(domain_rule_is_covered("DOMAIN-REGEX", "keyword", covering))
+    def test_has_suffix_ancestor(self):
+        suffixes = {"example.com", "sub.example.org"}
+        self.assertTrue(has_suffix_ancestor("api.example.com", suffixes))
+        self.assertTrue(has_suffix_ancestor("a.b.example.com", suffixes))
+        self.assertFalse(has_suffix_ancestor("example.com", suffixes))
+        self.assertTrue(has_suffix_ancestor("example.com", suffixes, include_self=True))
+        self.assertFalse(has_suffix_ancestor("notexample.com", suffixes, include_self=True))
+        self.assertFalse(has_suffix_ancestor("example.org", suffixes, include_self=True))
+        self.assertTrue(has_suffix_ancestor("api.sub.example.org", suffixes))
 
     def test_normalize_domain_value(self):
         self.assertEqual(
@@ -66,6 +63,46 @@ class DomainRulesTest(unittest.TestCase):
             domain_value_errors("DOMAIN", "example", require_canonical=True)
         )
 
+    def test_strip_inline_comment(self):
+        self.assertEqual(strip_inline_comment("# full line"), "")
+        self.assertEqual(strip_inline_comment("   # indented comment"), "")
+        self.assertEqual(strip_inline_comment("DOMAIN,a.com # comment"), "DOMAIN,a.com")
+        self.assertEqual(strip_inline_comment("DOMAIN,a.com\t# tab comment\r"), "DOMAIN,a.com")
+        self.assertEqual(strip_inline_comment(r"DOMAIN-REGEX,^foo$ # comment"), r"DOMAIN-REGEX,^foo$")
+        self.assertEqual(strip_inline_comment(r"DOMAIN-REGEX,^foo#bar$"), r"DOMAIN-REGEX,^foo#bar$")
+        self.assertEqual(strip_inline_comment("DOMAIN-KEYWORD,hash#value"), "DOMAIN-KEYWORD,hash#value")
+        self.assertEqual(strip_inline_comment("DOMAIN,a.com  "), "DOMAIN,a.com  ")
+
+    def test_parse_classical_inline_comments_and_trailing_space(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "sample.list"
+            p.write_text(
+                "\n".join([
+                    "# comment",
+                    "DOMAIN,a.com # inline comment",
+                    r"DOMAIN-REGEX,^foo$ # regex comment",
+                    r"DOMAIN-REGEX,^foo#bar$",
+                    "DOMAIN-KEYWORD,hash#value",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            rules, errors = parse_classical_domain_file(p, require_canonical=True)
+            self.assertEqual(errors, [])
+            self.assertEqual(
+                [r.text for r in rules],
+                [
+                    "DOMAIN,a.com",
+                    r"DOMAIN-REGEX,^foo$",
+                    r"DOMAIN-REGEX,^foo#bar$",
+                    "DOMAIN-KEYWORD,hash#value",
+                ],
+            )
+
+            p_ws = Path(td) / "trailing-ws.list"
+            p_ws.write_text("DOMAIN,a.com   \n", encoding="utf-8")
+            _, ws_errors = parse_classical_domain_file(p_ws, require_canonical=True)
+            self.assertTrue(ws_errors)
+
     def test_compact_domain_rules(self):
         rules = [
             ParsedDomainRule("DOMAIN", "sub.example.com", 1),
@@ -87,8 +124,12 @@ class DomainRulesTest(unittest.TestCase):
         compacted, removed = compact_domain_rules(rules)
         self.assertEqual(removed, 3)
         self.assertEqual(
-            semantic_entries(compacted),
-            semantic_entries(rules),
+            [(r.kind, r.value) for r in compacted],
+            [
+                ("DOMAIN-SUFFIX", "example.com"),
+                ("DOMAIN-KEYWORD", "example"),
+                ("DOMAIN-REGEX", "^foo"),
+            ],
         )
 
     def test_mihomo_wildcard_from_regex(self):
@@ -120,6 +161,94 @@ class DomainRulesTest(unittest.TestCase):
         self.assertIsNone(mihomo_wildcard_from_regex(r"^cn-regex\.example$"))
         self.assertIsNone(mihomo_wildcard_from_regex(r"^Foo\."))
         self.assertIsNone(mihomo_wildcard_from_regex(r"^hses[1-7]?\.akamaized\.net$"))
+
+    def test_glob_wildcards_from_regex(self):
+        self.assertEqual(
+            glob_wildcards_from_regex(r"^(?:[^.]+\.)+lan$"),
+            ("*.lan",),
+        )
+        self.assertEqual(
+            glob_wildcards_from_regex(r"^time\.[^.]+\.com$"),
+            ("time.*.com",),
+        )
+        self.assertEqual(
+            glob_wildcards_from_regex(r"^(?:[^.]+\.)*stun\.[^.]+\.[^.]+$"),
+            ("stun.*.*", "*.stun.*.*"),
+        )
+        self.assertEqual(
+            glob_wildcards_from_regex(r"^(?:[^.]+\.)*example\.com$"),
+            ("example.com", "*.example.com"),
+        )
+        self.assertEqual(
+            glob_wildcards_from_regex(r"^xbox\.[^.]+\.[^.]+\.microsoft\.com$"),
+            ("xbox.*.*.microsoft.com",),
+        )
+        for unsupported in (
+            r"^Foo\.",
+            r"^regex-only\.example$",
+            r"^cn-regex\.example$",
+            r"^example-regex$",
+            r"^[^.]+$",
+            r"^hses[1-7]?\.akamaized\.net$",
+            r"^time\d\.[^.]+\.com$",
+            r"time\.[^.]+\.com$",
+        ):
+            self.assertEqual(glob_wildcards_from_regex(unsupported), (), unsupported)
+
+    def test_render_classical_domain_lines_and_subsumption(self):
+        caps = load_platform_capabilities().platforms
+        rules = [
+            ParsedDomainRule("DOMAIN", "exact.example.com", 1),
+            ParsedDomainRule("DOMAIN", "exact.example.com", 2),
+            ParsedDomainRule("DOMAIN-SUFFIX", "example.org", 3),
+            ParsedDomainRule("DOMAIN-KEYWORD", "sample", 4),
+            ParsedDomainRule("DOMAIN-REGEX", r"^(?:[^.]+\.)+lan$", 5),
+            ParsedDomainRule("DOMAIN-REGEX", r"^[^.]+\.lan$", 6),
+            ParsedDomainRule("DOMAIN-REGEX", r"^(?:[^.]+\.)*stun\.[^.]+\.[^.]+$", 7),
+            ParsedDomainRule("DOMAIN-REGEX", r"^(?:[^.]+\.)*stun\.[^.]+\.[^.]+\.[^.]+$", 8),
+            ParsedDomainRule("DOMAIN-REGEX", r"^(?:[^.]+\.)*stun\.[^.]+\.[^.]+\.[^.]+\.[^.]+$", 9),
+            ParsedDomainRule("DOMAIN-REGEX", r"^xbox\.[^.]+\.microsoft\.com$", 10),
+            ParsedDomainRule("DOMAIN-REGEX", r"^xbox\.[^.]+\.[^.]+\.microsoft\.com$", 11),
+            ParsedDomainRule("DOMAIN-REGEX", r"^unsupported-regex$", 12),
+        ]
+
+        surge_cap = caps["surge"].domain
+        self.assertEqual(
+            render_classical_domain_lines(rules, surge_cap.rule_mappings, surge_cap.unsupported_kinds),
+            [
+                "DOMAIN,exact.example.com",
+                "DOMAIN-SUFFIX,example.org",
+                "DOMAIN-KEYWORD,sample",
+                "DOMAIN-WILDCARD,*.lan",
+                "DOMAIN-WILDCARD,stun.*.*",
+                "DOMAIN-WILDCARD,*.stun.*.*",
+                "DOMAIN-WILDCARD,xbox.*.microsoft.com",
+            ],
+        )
+
+        quanx_cap = caps["quanx"].domain
+        self.assertEqual(
+            render_classical_domain_lines(
+                rules,
+                quanx_cap.rule_mappings,
+                quanx_cap.unsupported_kinds,
+                policy_tag="fakeip-filter",
+            ),
+            [
+                "HOST,exact.example.com,fakeip-filter",
+                "HOST-SUFFIX,example.org,fakeip-filter",
+                "HOST-KEYWORD,sample,fakeip-filter",
+                "HOST-WILDCARD,*.lan,fakeip-filter",
+                "HOST-WILDCARD,stun.*.*,fakeip-filter",
+                "HOST-WILDCARD,*.stun.*.*,fakeip-filter",
+                "HOST-WILDCARD,xbox.*.microsoft.com,fakeip-filter",
+            ],
+        )
+
+        self.assertTrue(capability_supports_domain_rule(surge_cap, "DOMAIN-REGEX", r"^time\.[^.]+\.com$"))
+        self.assertFalse(capability_supports_domain_rule(surge_cap, "DOMAIN-REGEX", r"^example-regex$"))
+        self.assertTrue(capability_supports_domain_rule(quanx_cap, "DOMAIN-REGEX", r"^(?:[^.]+\.)+lan$"))
+        self.assertFalse(capability_supports_domain_rule(quanx_cap, "DOMAIN-REGEX", r"^Foo\."))
 
 
 if __name__ == "__main__":

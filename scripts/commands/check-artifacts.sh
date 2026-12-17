@@ -21,6 +21,9 @@ MIN_IP_CIDR_FACEBOOK="${MIN_IP_CIDR_FACEBOOK:-50}"
 MIN_IP_CIDR_NETFLIX="${MIN_IP_CIDR_NETFLIX:-40}"
 MIN_IP_CIDR_TWITTER="${MIN_IP_CIDR_TWITTER:-10}"
 MIN_IP_CIDR_PRIVATE="${MIN_IP_CIDR_PRIVATE:-15}"
+MIN_DOMAIN_RULES_CN="${MIN_DOMAIN_RULES_CN:-4000}"
+MIN_DOMAIN_RULES_PROXY="${MIN_DOMAIN_RULES_PROXY:-15000}"
+MIN_DOMAIN_RULES_PRIVATE="${MIN_DOMAIN_RULES_PRIVATE:-50}"
 MIN_DOMAIN_ARTIFACT_FILES="${MIN_DOMAIN_ARTIFACT_FILES:-40}"
 MAX_DOMAIN_ARTIFACT_FILES="${MAX_DOMAIN_ARTIFACT_FILES:-90}"
 MIN_IP_ARTIFACT_FILES="${MIN_IP_ARTIFACT_FILES:-9}"
@@ -62,6 +65,17 @@ check_max_files() {
   fi
 }
 
+check_no_empty_files_in_dir() {
+  local dir="$1" label="$2" empty_files
+  if [ ! -d "$dir" ]; then return 0; fi
+  empty_files="$(find "$dir" -maxdepth 1 -type f -size 0c | sort)"
+  if [ -n "$empty_files" ]; then
+    printf '%s contains empty artifact file(s):\n%s\n' "$label" "$empty_files" >&2
+    exit 1
+  fi
+  echo "$label: no empty artifact files"
+}
+
 is_redundant_attr_filter_artifact_name() {
   case "$1" in *@*@*) return 1 ;; *@*) ;; *) return 1 ;; esac
   local base="${1%@*}" attr="${1##*@}"
@@ -86,6 +100,35 @@ check_no_redundant_attr_filter_artifacts_in_dir() {
   done
   if [ "$violations" -gt 0 ]; then exit 1; fi
   echo "$label: no redundant attr filter artifacts"
+}
+
+_check_domain_counts_dir() {
+  local dir="$1" label="$2" base min file count ext="list"
+  if [[ "$label" == *egern* ]] || { ! compgen -G "$dir/*.list" >/dev/null && compgen -G "$dir/*.yaml" >/dev/null; }; then
+    ext="yaml"
+  fi
+  for base in cn proxy private; do
+    case "$base" in
+      cn) min="$MIN_DOMAIN_RULES_CN" ;;
+      proxy) min="$MIN_DOMAIN_RULES_PROXY" ;;
+      private) min="$MIN_DOMAIN_RULES_PRIVATE" ;;
+    esac
+    file="$dir/$base.$ext"
+    if [ ! -f "$file" ]; then
+      echo "$label/$base.$ext is missing" >&2
+      exit 1
+    fi
+    if [ "$ext" = "yaml" ]; then
+      count="$(awk '/^[[:space:]]*- /{c++} END{print c+0}' "$file")"
+    else
+      count="$(awk '!/^[[:space:]]*(#|$)/{c++} END{print c+0}' "$file")"
+    fi
+    echo "$label/$base entries: $count (min expected: $min)"
+    if [ "$count" -lt "$min" ]; then
+      echo "$label/$base entries too low: $count < $min" >&2
+      exit 1
+    fi
+  done
 }
 
 check_public_ip_cidrs_in_dir() { python3 "$ROOT/scripts/tools/check_ip_cidr_validity.py" "$1" "$2"; }
@@ -118,6 +161,77 @@ _check_ip_counts_dir() {
   done
 }
 
+_check_ip_parity() {
+  local root="$1" surge_file base quanx_file egern_file srs_file mrs_file peer
+  local surge_count quanx_count egern_count found=0
+  for surge_file in "$root/ip/surge"/*.list; do
+    if [ ! -f "$surge_file" ]; then continue; fi
+    found=1
+    base="$(basename "$surge_file" .list)"
+    quanx_file="$root/ip/quanx/$base.list"
+    egern_file="$root/ip/egern/$base.yaml"
+    srs_file="$root/ip/sing-box/$base.srs"
+    mrs_file="$root/ip/mihomo/$base.mrs"
+    for peer in "$quanx_file" "$egern_file" "$srs_file" "$mrs_file"; do
+      if [ ! -s "$peer" ]; then
+        echo "IP parity guard failed for $base: missing or empty $peer" >&2
+        exit 1
+      fi
+    done
+    surge_count="$(awk -F, '$1=="IP-CIDR" || $1=="IP-CIDR6" {c++} END{print c+0}' "$surge_file")"
+    quanx_count="$(awk -F, '$1=="IP-CIDR" || $1=="IP6-CIDR" {c++} END{print c+0}' "$quanx_file")"
+    egern_count="$(awk '/^[[:space:]]*- / {c++} END{print c+0}' "$egern_file")"
+    if [ "$surge_count" -ne "$quanx_count" ] || [ "$surge_count" -ne "$egern_count" ]; then
+      echo "IP parity guard failed for $base: CIDR counts differ (surge=$surge_count quanx=$quanx_count egern=$egern_count)" >&2
+      exit 1
+    fi
+  done
+  if [ "$found" -eq 0 ]; then
+    echo "IP parity guard failed: no surge IP lists found in $root/ip/surge" >&2
+    exit 1
+  fi
+  echo "IP cross-platform parity passed"
+}
+
+check_singbox_binary_spotcheck() {
+  local root="$1" sb="" tmp_dir rel srs tmp_json checked=0
+  if [ -x "$ROOT/.bin/sing-box" ]; then
+    sb="$ROOT/.bin/sing-box"
+  elif sb="$(command -v sing-box 2>/dev/null)"; then
+    :
+  else
+    echo "sing-box binary not found; skipping .srs decompile spot-check"
+    return 0
+  fi
+  tmp_dir="$(mktemp -d)"
+  for rel in \
+    domain/sing-box/cn.srs \
+    domain/sing-box/proxy.srs \
+    domain/sing-box/fakeip-filter.srs \
+    ip/sing-box/cn.srs \
+    ip/sing-box/private.srs; do
+    srs="$root/$rel"
+    if [ ! -f "$srs" ]; then
+      echo "sing-box decompile spot-check missing core artifact: $srs" >&2
+      rm -rf "$tmp_dir"
+      exit 1
+    fi
+    tmp_json="$tmp_dir/${rel//\//_}.json"
+    if ! "$sb" rule-set decompile "$srs" -o "$tmp_json" || [ ! -s "$tmp_json" ]; then
+      echo "sing-box decompile spot-check failed for $srs" >&2
+      rm -rf "$tmp_dir"
+      exit 1
+    fi
+    checked=$((checked + 1))
+  done
+  rm -rf "$tmp_dir"
+  if [ "$checked" -eq 0 ]; then
+    echo "sing-box decompile spot-check checked 0 files" >&2
+    exit 1
+  fi
+  echo "sing-box binary spot-check passed ($checked file(s))"
+}
+
 main() {
   print_section "Artifact count checks"
   local platform section extension min_expected p1 p2
@@ -127,12 +241,16 @@ main() {
     if [ "$section" = domain ]; then
       check_max_files "$ARTIFACT_ROOT/$section/$platform" "$ARTIFACT_ROOT/$section/$platform/*.${extension}" "$MAX_DOMAIN_ARTIFACT_FILES"
     fi
+    check_no_empty_files_in_dir "$ARTIFACT_ROOT/$section/$platform" "$section/$platform"
   done <<< "$CAPABILITY_REGISTRY"
 
   print_section "Domain artifact shape checks"
   while IFS=$'\t' read -r platform _ _ section _ _ _; do
     if [ "$section" = domain ]; then check_no_redundant_attr_filter_artifacts_in_dir "$ARTIFACT_ROOT/domain/$platform" "domain/$platform"; fi
   done <<< "$CAPABILITY_REGISTRY"
+  _check_domain_counts_dir "$ARTIFACT_ROOT/domain/surge" "domain/surge"
+  _check_domain_counts_dir "$ARTIFACT_ROOT/domain/quanx" "domain/quanx"
+  _check_domain_counts_dir "$ARTIFACT_ROOT/domain/egern" "domain/egern"
 
   print_section "IP CIDR entry checks"
   check_public_ip_cidrs_in_dir "$ARTIFACT_ROOT/ip/surge" "ip-surge" & p1=$!
@@ -140,6 +258,10 @@ main() {
   wait "$p1"; wait "$p2"
   _check_ip_counts_dir "$ARTIFACT_ROOT/ip/surge" "ip-surge"
   _check_ip_counts_dir "$ARTIFACT_ROOT/ip/quanx" "ip-quanx"
+  _check_ip_parity "$ARTIFACT_ROOT"
+
+  print_section "Binary spot-check"
+  check_singbox_binary_spotcheck "$ARTIFACT_ROOT"
 
   print_section "Artifact guard result"
   echo "artifact guard passed"

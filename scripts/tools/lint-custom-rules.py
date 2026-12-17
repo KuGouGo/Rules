@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
+import sys
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from common_utils import Reporter
+from common_utils import Reporter, atomic_write_text
 from domain_rules import parse_classical_domain_file
 from ip_rules import parse_classical_ip_intervals
 
@@ -86,7 +88,46 @@ def main() -> int:
     p = argparse.ArgumentParser(description="Lint custom rule syntax and within-file redundancy.")
     p.add_argument("--domain-dir", default=str(ROOT / "sources" / "custom" / "domain"))
     p.add_argument("--ip-dir", default=str(ROOT / "sources" / "custom" / "ip"))
+    p.add_argument("--read-custom-lists", default="")
+    p.add_argument("--write-custom-lists", default="")
+    p.add_argument("--manifest-names", default="")
+    p.add_argument("items", nargs="*")
     args = p.parse_args()
+    if args.read_custom_lists:
+        path = Path(args.read_custom_lists)
+        if not path.is_file():
+            return 0
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, list) or not all(isinstance(x, str) for x in data):
+                raise ValueError("custom-lists.json must be a JSON string array")
+            for item in data:
+                print(item)
+            return 0
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"failed to read custom lists {path}: {exc}", file=sys.stderr)
+            return 1
+    if args.write_custom_lists:
+        path = Path(args.write_custom_lists)
+        try:
+            atomic_write_text(path, json.dumps(sorted(set(args.items)), ensure_ascii=False, indent=2) + "\n")
+            return 0
+        except OSError as exc:
+            print(f"failed to write custom lists {path}: {exc}", file=sys.stderr)
+            return 1
+    if args.manifest_names:
+        path = Path(args.manifest_names)
+        if not path.is_file():
+            return 0
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            for entry in data.get("lists", []):
+                if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"]:
+                    print(entry["name"])
+            return 0
+        except (OSError, AttributeError, json.JSONDecodeError) as exc:
+            print(f"failed to read domain manifest {path}: {exc}", file=sys.stderr)
+            return 1
     rep = Reporter()
     for covered, covering in find_domain_conflicts(load_rules(Path(args.domain_dir), "domain", rep)) + find_ip_conflicts(load_rules(Path(args.ip_dir), "ip", rep)):
         rep.error(f"{covered.location} {covered.text} is covered by {covering.text} at {covering.location}")

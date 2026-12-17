@@ -17,6 +17,7 @@ KNOWN_RULE_KINDS = {"domain": frozenset({"DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYW
 KNOWN_FORMATS = {"binary", "classical", "yaml"}
 KNOWN_COMPILERS = {"none", "sing-box", "mihomo-domain", "mihomo-ipcidr"}
 KNOWN_MIHOMO_MAPPINGS = {"plain", "plus-dot", "wildcard-regex"}
+KNOWN_CLASSICAL_REGEX_MAPPINGS = {"DOMAIN-WILDCARD", "HOST-WILDCARD"}
 _CACHE: dict[tuple[Path, int, int], PlatformCapabilities] = {}
 
 
@@ -84,6 +85,8 @@ def _load_cap(value: Any, section: str, declared: frozenset[str], loc: str) -> C
     if compiler == "mihomo-domain":
         for k, v in mappings.items():
             if v not in KNOWN_MIHOMO_MAPPINGS: raise ValueError(f"{loc}.rule_mappings.{k} has unsupported implementation {v!r}")
+    if section == "domain" and fmt == "classical" and (regex_impl := mappings.get("DOMAIN-REGEX")) is not None and regex_impl not in KNOWN_CLASSICAL_REGEX_MAPPINGS:
+        raise ValueError(f"{loc}.rule_mappings.DOMAIN-REGEX has unsupported implementation {regex_impl!r}")
     ext = _req_str(value["extension"], f"{loc}.extension")
     if not EXT_RE.fullmatch(ext): raise ValueError(f"{loc}.extension must be lowercase alphanumeric without a dot")
     return Capability(ext, fmt, mappings, unsupported, compiler)

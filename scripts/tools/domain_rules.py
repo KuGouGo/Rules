@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-import ipaddress
 import re
-from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple, TypeVar
@@ -12,6 +10,7 @@ DOMAIN_RULE_TYPES = {"DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "DOMAIN-REGEX"
 DOMAIN_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 FAST_FQDN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
 ASCII_WS_RE = re.compile(r"[\t\n\x0b\x0c\r\x1c-\x1f ]")
+_INLINE_COMMENT_RE = re.compile(r"(?<!\\)[ \t]+#.*$")
 _WILDCARD_PLUS, _WILDCARD_DOT = r"(?:[^.]+\.)*", r"(?:[^.]+\.)+"
 UNWANTED_DLC_ATTRS = frozenset({"ads", "telemetry"})
 GEOGRAPHIC_BASE_EXCLUDED_ATTRS = {
@@ -25,7 +24,6 @@ DLC_KIND_ALIASES = {
     "keyword": "DOMAIN-KEYWORD", "domain-keyword": "DOMAIN-KEYWORD", "domain_keyword": "DOMAIN-KEYWORD",
     "regexp": "DOMAIN-REGEX", "regex": "DOMAIN-REGEX", "domain-regex": "DOMAIN-REGEX", "domain_regex": "DOMAIN-REGEX",
 }
-RuleEntry = tuple[str, str]
 _R = TypeVar("_R")
 
 
@@ -64,18 +62,10 @@ def has_suffix_ancestor(value: str, suffixes: set[str], include_self: bool = Fal
     return False
 
 
-def domain_rule_is_covered(kind: str, value: str, covering_rules: set[tuple[str, str]]) -> bool:
-    if (kind, value) in covering_rules: return True
-    if kind not in {"DOMAIN", "DOMAIN-SUFFIX"}: return False
-    if ("DOMAIN-SUFFIX", value) in covering_rules: return True
-    idx = value.find(".")
-    while idx != -1:
-        if ("DOMAIN-SUFFIX", value[idx + 1:]) in covering_rules: return True
-        idx = value.find(".", idx + 1)
-    return False
-
 def strip_inline_comment(line: str) -> str:
-    return "" if line.lstrip().startswith("#") else line.rstrip("\r")
+    if line.lstrip().startswith("#"):
+        return ""
+    return _INLINE_COMMENT_RE.sub("", line.rstrip("\r"))
 
 def normalize_rule_type(value: str) -> str:
     return value.strip().upper().replace("_", "-")
@@ -159,16 +149,6 @@ def compact_domain_rules(rules: list[_R]) -> tuple[list[_R], int]:
     return compacted, removed
 
 
-def compact_classical_domain_file(path: Path) -> tuple[int, int]:
-    rules, errors = parse_classical_domain_file(path, require_canonical=True, allow_single_label_suffix=True)
-    if errors:
-        raise ValueError("\n".join(errors))
-    compacted, removed = compact_domain_rules(rules)
-    text = "\n".join(r.text for r in compacted)
-    path.write_text(text + ("\n" if text else ""), encoding="utf-8")
-    return len(rules), removed
-
-
 def parse_classical_domain_file(path: Path, *, require_canonical: bool = True, allow_single_label_suffix: bool = False) -> tuple[list[ParsedDomainRule], list[str]]:
     rules: list[ParsedDomainRule] = []
     errors: list[str] = []
@@ -205,32 +185,14 @@ def parse_classical_domain_file(path: Path, *, require_canonical: bool = True, a
     return rules, errors
 
 
-def normalized_semantic_entries(entries: Counter[RuleEntry]) -> Counter[RuleEntry]:
-    kinds = {k for k, _ in entries}
-    if kinds and kinds <= {"IP-CIDR", "IP-CIDR6"}:
-        result: Counter[RuleEntry] = Counter()
-        for ver in (4, 6):
-            nets = [ipaddress.ip_network(v) for k, v in entries if (k == "IP-CIDR6") == (ver == 6)]
-            for net in ipaddress.collapse_addresses(nets):
-                result[("IP-CIDR6" if net.version == 6 else "IP-CIDR", str(net))] = 1
-        return result
-    suffixes = {v for k, v in entries if k == "DOMAIN-SUFFIX"}
-    minimal = {s for s in suffixes if not has_suffix_ancestor(s, suffixes)}
-    result = Counter({("DOMAIN-SUFFIX", s): 1 for s in minimal})
-    for (k, v), count in entries.items():
-        if k != "DOMAIN-SUFFIX" and not (k == "DOMAIN" and has_suffix_ancestor(v, minimal, include_self=True)):
-            result[(k, v)] = 1 if count else 0
-    return +result
-
-
-def mihomo_wildcard_from_regex(pattern: str) -> str | None:
+def _parse_wildcard_regex(pattern: str) -> tuple[str, list[str], str] | None:
     if not (pattern.startswith("^") and pattern.endswith("$")):
         return None
     body = pattern[1:-1]
     if body.startswith(_WILDCARD_PLUS):
-        prefix, body = "+.", body[len(_WILDCARD_PLUS):]
+        prefix, body = _WILDCARD_PLUS, body[len(_WILDCARD_PLUS):]
     elif body.startswith(_WILDCARD_DOT):
-        prefix, body = ".", body[len(_WILDCARD_DOT):]
+        prefix, body = _WILDCARD_DOT, body[len(_WILDCARD_DOT):]
     else:
         prefix = ""
     if not body:
@@ -242,7 +204,90 @@ def mihomo_wildcard_from_regex(pattern: str) -> str | None:
     if "" in labels:
         return None
     joined = ".".join(labels)
-    return f"{prefix}{joined}" if len(joined) <= 253 and (prefix or "*" in labels) else None
+    if len(joined) > 253 or (not prefix and "*" not in labels):
+        return None
+    return prefix, labels, joined
+
+
+def mihomo_wildcard_from_regex(pattern: str) -> str | None:
+    parsed = _parse_wildcard_regex(pattern)
+    if parsed is None:
+        return None
+    prefix, _, joined = parsed
+    if prefix == _WILDCARD_PLUS:
+        return f"+.{joined}"
+    if prefix == _WILDCARD_DOT:
+        return f".{joined}"
+    return joined
+
+
+def glob_wildcards_from_regex(pattern: str) -> tuple[str, ...]:
+    parsed = _parse_wildcard_regex(pattern)
+    if parsed is None:
+        return ()
+    prefix, labels, joined = parsed
+    if prefix == _WILDCARD_PLUS:
+        if "*" in labels:
+            return (joined, f"*.{joined}") if len(labels) >= 2 else ()
+        return (joined, f"*.{joined}")
+    if prefix == _WILDCARD_DOT:
+        return (f"*.{joined}",)
+    return (joined,)
+
+
+def _wildcard_subsumed(wildcard: str, seen_wildcards: set[str]) -> bool:
+    if wildcard in seen_wildcards:
+        return True
+    pending = [wildcard]
+    visited = {wildcard}
+    while pending:
+        cur = pending.pop()
+        idx = cur.find("*.*")
+        while idx != -1:
+            cand = cur[:idx] + "*" + cur[idx + 3:]
+            if cand in seen_wildcards:
+                return True
+            if cand not in visited:
+                visited.add(cand)
+                pending.append(cand)
+            idx = cur.find("*.*", idx + 2)
+    return False
+
+
+def render_classical_domain_lines(
+    rules: list[_R],
+    rule_mappings: dict[str, str],
+    unsupported_kinds: frozenset[str],
+    policy_tag: str | None = None,
+) -> list[str]:
+    lines: list[str] = []
+    seen_lines: set[str] = set()
+    seen_wildcards: set[str] = set()
+    suffix = "" if policy_tag is None else f",{policy_tag}"
+    for r in rules:
+        kind, value = r.kind, r.value
+        if kind in unsupported_kinds:
+            continue
+        mapped = rule_mappings.get(kind)
+        if mapped is None:
+            continue
+        if kind == "DOMAIN-REGEX":
+            if mapped not in {"DOMAIN-WILDCARD", "HOST-WILDCARD"}:
+                continue
+            for w in glob_wildcards_from_regex(value):
+                if _wildcard_subsumed(w, seen_wildcards):
+                    continue
+                seen_wildcards.add(w)
+                line = f"{mapped},{w}{suffix}"
+                if line not in seen_lines:
+                    seen_lines.add(line)
+                    lines.append(line)
+            continue
+        line = f"{mapped},{value}{suffix}"
+        if line not in seen_lines:
+            seen_lines.add(line)
+            lines.append(line)
+    return lines
 
 
 def render_mihomo_domain_entry(kind: str, value: str, rule_mappings: dict[str, str], unsupported_kinds: frozenset[str]) -> str | None:
@@ -264,7 +309,11 @@ def capability_supports_domain_rule(capability: object, kind: str, value: str) -
     impl = getattr(capability, "rule_mappings").get(kind)
     if impl is None:
         raise ValueError(f"rule kind {kind} is not classified by this implementation")
-    return mihomo_wildcard_from_regex(value) is not None if impl == "wildcard-regex" else True
+    if impl == "wildcard-regex":
+        return mihomo_wildcard_from_regex(value) is not None
+    if kind == "DOMAIN-REGEX" and impl in {"DOMAIN-WILDCARD", "HOST-WILDCARD"}:
+        return bool(glob_wildcards_from_regex(value))
+    return True
 
 
 def load_dlc_tree(data_dir: Path, *, collect_errors: list[str] | None = None) -> tuple[dict[str, list[DlcRule]], dict[str, list[DlcInclude]], dict[str, list[DlcRule]]]:

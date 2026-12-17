@@ -42,19 +42,52 @@ python3 "$ROOT/scripts/tools/export-domain-rules.py" text-platform-dirs \
   "$TMP_DIR/out/quanx" \
   "$TMP_DIR/out/egern" \
   >/dev/null 2>"$TMP_DIR/render.stderr"
+python3 "$ROOT/scripts/tools/export-domain-rules.py" surge-list \
+  "$TMP_DIR/input/fakeip-filter.list" \
+  "$TMP_DIR/out/fakeip-filter.surge.single.list" \
+  >/dev/null 2>>"$TMP_DIR/render.stderr"
+python3 "$ROOT/scripts/tools/export-domain-rules.py" quanx-list \
+  "$TMP_DIR/input/fakeip-filter.list" \
+  "$TMP_DIR/out/fakeip-filter.quanx.single.list" \
+  fakeip-filter \
+  >/dev/null 2>>"$TMP_DIR/render.stderr"
+if [ -s "$TMP_DIR/render.stderr" ]; then
+  echo "test failed: local fakeip-filter should have zero unsupported rules on Surge/QuanX" >&2
+  cat "$TMP_DIR/render.stderr" >&2
+  exit 1
+fi
 
 grep -Fx 'DOMAIN-SUFFIX,pool.ntp.org' "$TMP_DIR/out/surge/fakeip-filter.list" >/dev/null
 grep -Fx 'DOMAIN-SUFFIX,msftconnecttest.com' "$TMP_DIR/out/surge/fakeip-filter.list" >/dev/null
 grep -Fx 'DOMAIN-SUFFIX,home.arpa' "$TMP_DIR/out/surge/fakeip-filter.list" >/dev/null
+grep -Fx 'DOMAIN-SUFFIX,ts.net' "$TMP_DIR/out/surge/fakeip-filter.list" >/dev/null
+grep -Fx 'DOMAIN-SUFFIX,quickconnect.cn' "$TMP_DIR/out/surge/fakeip-filter.list" >/dev/null
 grep -Fx 'DOMAIN,time-macos.apple.com' "$TMP_DIR/out/surge/fakeip-filter.list" >/dev/null
 grep -Fx 'DOMAIN,ntp.ntsc.ac.cn' "$TMP_DIR/out/surge/fakeip-filter.list" >/dev/null
 grep -Fx 'DOMAIN,connect.rom.miui.com' "$TMP_DIR/out/surge/fakeip-filter.list" >/dev/null
+grep -Fx 'DOMAIN-WILDCARD,*.internal' "$TMP_DIR/out/surge/fakeip-filter.list" >/dev/null
+grep -Fx 'DOMAIN-WILDCARD,*.lan' "$TMP_DIR/out/surge/fakeip-filter.list" >/dev/null
+grep -Fx 'DOMAIN-WILDCARD,time.*.com' "$TMP_DIR/out/surge/fakeip-filter.list" >/dev/null
+grep -Fx 'DOMAIN-WILDCARD,stun.*.*' "$TMP_DIR/out/surge/fakeip-filter.list" >/dev/null
+grep -Fx 'DOMAIN-WILDCARD,*.stun.*.*' "$TMP_DIR/out/surge/fakeip-filter.list" >/dev/null
+if grep -Fx 'DOMAIN-WILDCARD,stun.*.*.*' "$TMP_DIR/out/surge/fakeip-filter.list" >/dev/null; then
+  echo "test failed: Surge output retained redundant stun.*.*.* wildcard" >&2
+  exit 1
+fi
+if grep -Fx 'DOMAIN-WILDCARD,xbox.*.*.microsoft.com' "$TMP_DIR/out/surge/fakeip-filter.list" >/dev/null; then
+  echo "test failed: Surge output retained redundant xbox.*.*.microsoft.com wildcard" >&2
+  exit 1
+fi
 if grep -F 'DOMAIN-REGEX,' "$TMP_DIR/out/surge/fakeip-filter.list" >/dev/null; then
   echo "test failed: Surge output retained unsupported regex rules" >&2
   exit 1
 fi
 
 grep -Fx 'HOST-SUFFIX,pool.ntp.org,fakeip-filter' "$TMP_DIR/out/quanx/fakeip-filter.list" >/dev/null
+grep -Fx 'HOST-SUFFIX,ts.net,fakeip-filter' "$TMP_DIR/out/quanx/fakeip-filter.list" >/dev/null
+grep -Fx 'HOST-WILDCARD,*.internal,fakeip-filter' "$TMP_DIR/out/quanx/fakeip-filter.list" >/dev/null
+grep -Fx 'HOST-WILDCARD,*.lan,fakeip-filter' "$TMP_DIR/out/quanx/fakeip-filter.list" >/dev/null
+grep -Fx 'HOST-WILDCARD,time.*.com,fakeip-filter' "$TMP_DIR/out/quanx/fakeip-filter.list" >/dev/null
 if grep -F 'HOST-REGEX,' "$TMP_DIR/out/quanx/fakeip-filter.list" >/dev/null; then
   echo "test failed: QuanX output retained unsupported regex rules" >&2
   exit 1
@@ -94,9 +127,11 @@ if [ -s "$TMP_DIR/mihomo.stderr" ]; then
   exit 1
 fi
 for expected in \
+  '.internal' \
   '.lan' \
   '.local' \
   '+.home.arpa' \
+  '+.ts.net' \
   '+.pool.ntp.org' \
   'time.*.com' \
   'ntp1.*.com' \

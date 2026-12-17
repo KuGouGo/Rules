@@ -23,9 +23,9 @@ CANONICAL_STAGE_ROOT="$TMP_DIR/canonical"
 TMP_DOMAIN_DIR="$TMP_DIR/domain"
 TMP_IP_DIR="$TMP_DIR/ip"
 
-# shellcheck source=/dev/null
+# shellcheck source=scripts/lib/common.sh
 source "$ROOT/scripts/lib/common.sh"
-# shellcheck source=/dev/null
+# shellcheck source=scripts/lib/rules.sh
 source "$ROOT/scripts/lib/rules.sh"
 setup_tool_cache
 
@@ -43,13 +43,31 @@ if [ -d "$ARTIFACT_ROOT/.canonical" ]; then cp -R "$ARTIFACT_ROOT/.canonical/." 
 
 PREVIOUS_CUSTOM_NAMES=""
 if [ -f "$CUSTOM_NAMES_FILE" ]; then
-  PREVIOUS_CUSTOM_NAMES="$(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))))' "$CUSTOM_NAMES_FILE")"
+  PREVIOUS_CUSTOM_NAMES="$(python3 "$ROOT/scripts/tools/lint-custom-rules.py" --read-custom-lists "$CUSTOM_NAMES_FILE")"
 fi
+
+UPSTREAM_DOMAIN_NAMES=""
+if [ -f "$ARTIFACT_ROOT/domain/rule-manifest.json" ]; then
+  UPSTREAM_DOMAIN_NAMES="$(python3 "$ROOT/scripts/tools/lint-custom-rules.py" --manifest-names "$ARTIFACT_ROOT/domain/rule-manifest.json")"
+fi
+
+is_upstream_output() {
+  local base="$1" sec="$2"
+  if [ "$sec" = "domain" ]; then
+    [ -n "$UPSTREAM_DOMAIN_NAMES" ] && grep -Fxq "$base" <<< "$UPSTREAM_DOMAIN_NAMES"
+  else
+    case "$base" in
+      cn|apple|facebook|google|netflix|twitter) return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
+}
 
 assert_no_name_conflict() {
   local base="$1" sec="$2" p
   local -a conflicts=()
-  if grep -Fxq "$base" <<< "$PREVIOUS_CUSTOM_NAMES"; then return 0; fi
+  if grep -Fxq "$sec/$base" <<< "$PREVIOUS_CUSTOM_NAMES"; then return 0; fi
+  if grep -Fxq "$base" <<< "$PREVIOUS_CUSTOM_NAMES" && ! is_upstream_output "$base" "$sec"; then return 0; fi
   for p in "$sec/surge/$base.list" "$sec/quanx/$base.list" "$sec/egern/$base.yaml" "$sec/sing-box/$base.srs" "$sec/mihomo/$base.mrs"; do
     if [ -e "$ARTIFACT_ROOT/$p" ]; then conflicts+=("$p"); fi
   done
@@ -65,59 +83,50 @@ CUSTOM_NAMES=()
 declare -A CURRENT_NAMES=()
 while IFS= read -r f; do
   if [ -z "$f" ]; then continue; fi
-  base="$(basename "$f" .list)"; CUSTOM_NAMES+=("$base"); CURRENT_NAMES["$base"]=1
+  base="$(basename "$f" .list)"
+  CUSTOM_NAMES+=("domain/$base")
+  CURRENT_NAMES["domain/$base"]=1
   assert_no_name_conflict "$base" domain
-  plain="$TMP_DOMAIN_DIR/$base.list"
-  normalize_custom_domain_source "$f" "$plain"
-  awk -F, -v n="$base" '$1=="DOMAIN"{d++}$1=="DOMAIN-SUFFIX"{s++}$1=="DOMAIN-KEYWORD"{k++}$1=="DOMAIN-REGEX"{r++}END{printf "Building domain rules for %s: %d rules (DOMAIN=%d, SUFFIX=%d, KEYWORD=%d, REGEX=%d)\n",n,d+s+k+r,d+0,s+0,k+0,r+0}' "$plain"
-  cp "$plain" "$CANONICAL_STAGE_ROOT/domain/$base.list"
-  render_surge_domain_ruleset_from_rules "$plain" "$TMP_DOMAIN_DIR/$base.surge.tmp"
-  render_quanx_domain_ruleset_from_rules "$plain" "$TMP_DOMAIN_DIR/$base.quanx.tmp" "$base"
-  render_egern_domain_ruleset_from_rules "$plain" "$TMP_DOMAIN_DIR/$base.egern.tmp"
-  write_if_nonempty_or_remove "$TMP_DOMAIN_DIR/$base.surge.tmp" "$STAGE_ROOT/domain/surge/$base.list"
-  write_if_nonempty_or_remove "$TMP_DOMAIN_DIR/$base.quanx.tmp" "$STAGE_ROOT/domain/quanx/$base.list"
-  write_if_nonempty_or_remove "$TMP_DOMAIN_DIR/$base.egern.tmp" "$STAGE_ROOT/domain/egern/$base.yaml"
 done <<< "$DOMAIN_RULE_FILES"
 
 while IFS= read -r f; do
   if [ -z "$f" ]; then continue; fi
-  base="$(basename "$f" .list)"; CUSTOM_NAMES+=("$base"); CURRENT_NAMES["$base"]=1
+  base="$(basename "$f" .list)"
+  CUSTOM_NAMES+=("ip/$base")
+  CURRENT_NAMES["ip/$base"]=1
   assert_no_name_conflict "$base" ip
-  plain="$TMP_IP_DIR/$base.txt"
-  normalize_ip_rule_source "$f" "$TMP_IP_DIR/$base.surge.tmp" "$plain"
-  awk -v n="$base" '!/^[[:space:]]*(#|$)/{if(/:/)v6++;else v4++}END{printf "Building IP rules for %s: %d CIDRs (IPv4=%d, IPv6=%d)\n",n,v4+v6,v4+0,v6+0}' "$plain"
-  render_ip_plain_to_quanx_list "$plain" "$TMP_IP_DIR/$base.quanx.tmp" "$base"
-  render_ip_plain_to_egern_yaml "$plain" "$TMP_IP_DIR/$base.egern.tmp"
-  write_if_nonempty_or_remove "$TMP_IP_DIR/$base.surge.tmp" "$STAGE_ROOT/ip/surge/$base.list"
-  write_if_nonempty_or_remove "$TMP_IP_DIR/$base.quanx.tmp" "$STAGE_ROOT/ip/quanx/$base.list"
-  write_if_nonempty_or_remove "$TMP_IP_DIR/$base.egern.tmp" "$STAGE_ROOT/ip/egern/$base.yaml"
-  render_ip_plain_to_canonical_list "$plain" "$CANONICAL_STAGE_ROOT/ip/$base.list"
 done <<< "$IP_RULE_FILES"
 
+src_ver=""
+jobs=""
 if [ "$TEXT_ONLY_MODE" -ne 1 ]; then
   ensure_sing_box
   if [ -n "$IP_RULE_FILES" ]; then ensure_mihomo; fi
   src_ver="$(detect_singbox_rule_set_source_version)"
   jobs="$(detect_compile_jobs)"
-  for plain in "$TMP_DOMAIN_DIR"/*.list; do
-    if [ ! -f "$plain" ]; then continue; fi
-    base="$(basename "$plain" .list)"
-    SINGBOX_RULE_SET_VERSION="$src_ver" build_domain_json_from_rules "$plain" "$TMP_DOMAIN_DIR/$base.json"
-    build_mihomo_domain_text_from_rules "$plain" "$TMP_DOMAIN_DIR/$base.mihomo.txt"
-    if [ ! -s "$TMP_DOMAIN_DIR/$base.mihomo.txt" ]; then
-      echo "custom domain list $base has no DOMAIN/DOMAIN-SUFFIX entries; skip mihomo mrs" >&2
-      rm -f "$STAGE_ROOT/domain/mihomo/$base.mrs" "$TMP_DOMAIN_DIR/$base.mihomo.txt"
-    fi
-  done
-  for plain in "$TMP_IP_DIR"/*.txt; do
-    if [ ! -f "$plain" ]; then continue; fi
-    SINGBOX_RULE_SET_VERSION="$src_ver" build_ip_json_from_plain "$plain" "$TMP_IP_DIR/$(basename "$plain" .txt).json"
-  done
-  if compgen -G "$TMP_DOMAIN_DIR/*.list" >/dev/null; then
+fi
+
+if [ -n "$DOMAIN_RULE_FILES" ]; then
+  domain_args=(custom-dir "$ROOT/sources/custom/domain" "$CANONICAL_STAGE_ROOT/domain" "$STAGE_ROOT/domain" "$TMP_DOMAIN_DIR")
+  if [ "$TEXT_ONLY_MODE" -ne 1 ]; then domain_args+=(--binary-inputs); fi
+  SINGBOX_RULE_SET_VERSION="${src_ver:-4}" python3 "$ROOT/scripts/tools/export-domain-rules.py" "${domain_args[@]}"
+fi
+
+if [ -n "$IP_RULE_FILES" ]; then
+  ip_args=(custom-dir "$ROOT/sources/custom/ip" "$CANONICAL_STAGE_ROOT/ip" "$STAGE_ROOT/ip" "$TMP_IP_DIR")
+  if [ "$TEXT_ONLY_MODE" -ne 1 ]; then ip_args+=(--binary-inputs); fi
+  if [ "$SURGE_IP_APPEND_NO_RESOLVE" != "1" ]; then ip_args+=(--omit-no-resolve); fi
+  SINGBOX_RULE_SET_VERSION="${src_ver:-4}" python3 "$ROOT/scripts/tools/normalize-ip-rules.py" "${ip_args[@]}"
+fi
+
+if [ "$TEXT_ONLY_MODE" -ne 1 ]; then
+  if compgen -G "$TMP_DOMAIN_DIR/*.json" >/dev/null; then
     echo "Compiling domain binaries with $jobs parallel jobs..."
     compile_domain_singbox_json_dir "$TMP_DOMAIN_DIR" "$STAGE_ROOT/domain/sing-box" "$jobs"
-    ensure_mihomo
-    compile_domain_mihomo_text_dir "$TMP_DOMAIN_DIR" "$STAGE_ROOT/domain/mihomo" "$jobs"
+    if compgen -G "$TMP_DOMAIN_DIR/*.mihomo.txt" >/dev/null; then
+      ensure_mihomo
+      compile_domain_mihomo_text_dir "$TMP_DOMAIN_DIR" "$STAGE_ROOT/domain/mihomo" "$jobs"
+    fi
   fi
   if compgen -G "$TMP_IP_DIR/*.txt" >/dev/null; then
     echo "Compiling IP binaries with $jobs parallel jobs..."
@@ -131,11 +140,25 @@ _commit_one() {
   if [ -f "$STAGE_ROOT/$rel" ]; then write_if_changed "$STAGE_ROOT/$rel" "$ARTIFACT_ROOT/$rel"; else rm -f "$ARTIFACT_ROOT/$rel"; fi
 }
 
-while IFS= read -r base; do
-  if [ -z "$base" ] || [ -n "${CURRENT_NAMES[$base]:-}" ]; then continue; fi
-  for sec in domain ip; do
-    for rel in "$sec/surge/$base.list" "$sec/quanx/$base.list" "$sec/egern/$base.yaml" "$sec/sing-box/$base.srs" "$sec/mihomo/$base.mrs"; do _commit_one "$rel"; done
-  done
+while IFS= read -r entry; do
+  if [ -z "$entry" ]; then continue; fi
+  if [[ "$entry" == */* ]]; then
+    sec="${entry%%/*}"; base="${entry#*/}"
+    if [ -n "${CURRENT_NAMES[$sec/$base]:-}" ]; then continue; fi
+    for rel in "$sec/surge/$base.list" "$sec/quanx/$base.list" "$sec/egern/$base.yaml" "$sec/sing-box/$base.srs" "$sec/mihomo/$base.mrs"; do
+      rm -f "$ARTIFACT_ROOT/$rel"
+    done
+    rm -f "$CANONICAL_STAGE_ROOT/$sec/$base.list"
+  else
+    base="$entry"
+    for sec in domain ip; do
+      if [ -n "${CURRENT_NAMES[$sec/$base]:-}" ] || is_upstream_output "$base" "$sec"; then continue; fi
+      for rel in "$sec/surge/$base.list" "$sec/quanx/$base.list" "$sec/egern/$base.yaml" "$sec/sing-box/$base.srs" "$sec/mihomo/$base.mrs"; do
+        rm -f "$ARTIFACT_ROOT/$rel"
+      done
+      rm -f "$CANONICAL_STAGE_ROOT/$sec/$base.list"
+    done
+  fi
 done <<< "$PREVIOUS_CUSTOM_NAMES"
 
 for spec in "domain:$DOMAIN_RULE_FILES" "ip:$IP_RULE_FILES"; do
@@ -152,5 +175,5 @@ done
 
 rm -rf "$ARTIFACT_ROOT/.canonical"
 cp -R "$CANONICAL_STAGE_ROOT" "$ARTIFACT_ROOT/.canonical"
-python3 -c 'import json,os,sys,tempfile; p=sys.argv[1]; os.makedirs(os.path.dirname(p),exist_ok=True); f=tempfile.NamedTemporaryFile("w",encoding="utf-8",dir=os.path.dirname(p),delete=False); f.write(json.dumps(sorted(sys.argv[2:]),indent=2)+"\n"); f.close(); os.replace(f.name,p)' "$CUSTOM_NAMES_FILE" "${CUSTOM_NAMES[@]}"
+python3 "$ROOT/scripts/tools/lint-custom-rules.py" --write-custom-lists "$CUSTOM_NAMES_FILE" "${CUSTOM_NAMES[@]}"
 if [ "$TEXT_ONLY_MODE" -eq 1 ]; then echo "custom build done (text only)"; else echo "custom build done"; fi

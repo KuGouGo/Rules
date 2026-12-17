@@ -27,11 +27,6 @@ jobs:
           token: ${{ secrets.RULES_AUTOMATION_TOKEN || secrets.GITHUB_TOKEN }}
       - name: Set up Python
         uses: ./.github/actions/setup-python
-      - name: Prepare scripts
-        run: |
-          # chmod below flips file modes; ignore mode-only changes in git
-          git config core.fileMode false
-          find scripts -type f \( -name '*.sh' -o -name '*.py' \) -exec chmod +x {} +
       - name: Detect and apply updates
         env:
           GITHUB_TOKEN: ${{ secrets.RULES_AUTOMATION_TOKEN || secrets.GITHUB_TOKEN }}

@@ -195,6 +195,94 @@ test_parallel_downloads_preserve_failure_semantics() {
   fi
 }
 
+test_expected_tool_sha256_covers_all_supported_platforms() {
+  local tool platform digest
+  for tool in sing-box mihomo; do
+    for platform in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
+      digest="$(expected_tool_sha256 "$tool" "$platform")"
+      if [[ ! "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "test failed: invalid SHA-256 digest for ${tool}:${platform}: ${digest}" >&2
+        exit 1
+      fi
+    done
+  done
+
+  if expected_tool_sha256 sing-box freebsd-amd64 >/dev/null 2>&1; then
+    echo "test failed: unknown platform should fail expected_tool_sha256" >&2
+    exit 1
+  fi
+  if expected_tool_sha256 unknown linux-amd64 >/dev/null 2>&1; then
+    echo "test failed: unknown tool should fail expected_tool_sha256" >&2
+    exit 1
+  fi
+  if ( SING_BOX_SHA256_LINUX_AMD64="" expected_tool_sha256 sing-box linux-amd64 >/dev/null 2>&1 ); then
+    echo "test failed: empty pinned digest should fail expected_tool_sha256" >&2
+    exit 1
+  fi
+}
+
+test_ensure_tool_rejects_sha256_mismatch_before_extract_or_exec() {
+  local test_root="$TMP_DIR/ensure-tool-mismatch"
+  local test_bin="$test_root/.bin"
+  local sentinel="$test_root/extracted"
+  local err_file="$test_root/stderr.log"
+  mkdir -p "$test_root"
+
+  if (
+    BIN_DIR="$test_bin"
+    require_non_windows_shell() { printf 'darwin'; }
+    detect_arch() { printf 'arm64'; }
+    download_file() { printf 'tampered-archive-bytes\n' > "$2"; }
+    tar() { touch "$sentinel"; return 1; }
+    gzip() { touch "$sentinel"; return 1; }
+    chmod() { touch "$sentinel"; return 1; }
+    ensure_sing_box
+  ) 2>"$err_file"; then
+    echo "test failed: ensure_sing_box should reject mismatched SHA-256" >&2
+    exit 1
+  fi
+
+  if ! grep -q "SHA-256 mismatch for sing-box" "$err_file"; then
+    echo "test failed: expected SHA-256 mismatch diagnostic, got: $(cat "$err_file")" >&2
+    exit 1
+  fi
+  if [ -e "$sentinel" ]; then
+    echo "test failed: ensure_tool must reject mismatch before tar/gzip/chmod" >&2
+    exit 1
+  fi
+  if [ -n "$(find "$test_bin" -mindepth 1 -maxdepth 1 2>/dev/null)" ]; then
+    echo "test failed: ensure_tool left temporary files behind in $test_bin" >&2
+    exit 1
+  fi
+
+  if (
+    BIN_DIR="$test_bin"
+    require_non_windows_shell() { printf 'linux'; }
+    detect_arch() { printf 'amd64'; }
+    download_file() { printf 'tampered-mihomo-bytes\n' > "$2"; }
+    tar() { touch "$sentinel"; return 1; }
+    gzip() { touch "$sentinel"; return 1; }
+    chmod() { touch "$sentinel"; return 1; }
+    ensure_mihomo
+  ) 2>"$err_file"; then
+    echo "test failed: ensure_mihomo should reject mismatched SHA-256" >&2
+    exit 1
+  fi
+
+  if ! grep -q "SHA-256 mismatch for mihomo" "$err_file"; then
+    echo "test failed: expected SHA-256 mismatch diagnostic for mihomo, got: $(cat "$err_file")" >&2
+    exit 1
+  fi
+  if [ -e "$sentinel" ]; then
+    echo "test failed: ensure_mihomo must reject mismatch before gzip/chmod" >&2
+    exit 1
+  fi
+  if [ -n "$(find "$test_bin" -mindepth 1 -maxdepth 1 2>/dev/null)" ]; then
+    echo "test failed: ensure_mihomo left temporary files behind in $test_bin" >&2
+    exit 1
+  fi
+}
+
 test_list_rule_files_sorts_lists_only
 test_list_rule_files_missing_dir_is_empty
 test_write_if_changed_replaces_different_file
@@ -205,5 +293,7 @@ test_common_source_has_no_tool_cache_side_effects
 test_setup_tool_cache_creates_bin_and_updates_path_once
 test_sha256_file_uses_python_fallback_without_sha256sum
 test_parallel_downloads_preserve_failure_semantics
+test_expected_tool_sha256_covers_all_supported_platforms
+test_ensure_tool_rejects_sha256_mismatch_before_extract_or_exec
 
 echo "shell utility tests passed"

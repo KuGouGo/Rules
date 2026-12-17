@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import re
+import sys
+import tokenize
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -18,13 +21,14 @@ SOURCE_IMPLS = {
         "chnroutes-bgp-ipv4": ("text", "cidr-text"), "cn-clang-ipv46": ("text", "cidr-text"),
         "cn-ipv46-apnic": ("text", "cidr-text"), "cn-ipverse-ipv6": ("text", "cidr-text"),
         "cn-metowolf-ipv4": ("text", "cidr-text"), "gaoyifan-cn-ipv4": ("text", "cidr-text"),
-        "gaoyifan-cn-ipv6": ("text", "cidr-text"), "iptoasn-ipv4": ("text", "iptoasn-tsv"),
+        "gaoyifan-cn-ipv6": ("text", "cidr-text"), "google-cloud-exclude": ("json", "google-ipranges-json"),
+        "google-official": ("json", "google-ipranges-json"), "iptoasn-ipv4": ("text", "iptoasn-tsv"),
         "iptoasn-ipv6": ("text", "iptoasn-tsv"),
     },
 }
-REQUIRED_ASN_GROUPS = {"apple", "facebook", "google", "netflix", "twitter"}
+REQUIRED_ASN_GROUPS = {"apple", "facebook", "netflix", "twitter"}
 SUPPORTED_PARSERS = {p for sec in SOURCE_IMPLS.values() for _, p in sec.values()}
-ALLOWED_KINDS = {"domain": {"git"}, "ip": {"text"}}
+ALLOWED_KINDS = {"domain": {"git"}, "ip": {"json", "text"}}
 
 
 def _is_pos_int(v: object) -> bool:
@@ -111,7 +115,7 @@ def validate_upstreams(data: dict, rep: Reporter) -> None:
     elif excl != sorted(excl):
         rep.error("upstreams.cn_exclude_registry_asns", "must be sorted in ascending order")
     custom_ip = ROOT / "sources" / "custom" / "ip"
-    if custom_ip.is_dir() and (cols := sorted({p.stem for p in custom_ip.glob("*.list")} & ({"cn"} | set(asn_groups)))):
+    if custom_ip.is_dir() and (cols := sorted({p.stem for p in custom_ip.glob("*.list")} & ({"cn", "google"} | set(asn_groups)))):
         rep.error("upstreams.ip.custom_collision", f"upstream IP outputs collide with custom IP lists: {cols}")
 
 
@@ -129,17 +133,95 @@ def validate_domain_publish_policy(data: dict, rep: Reporter) -> None:
             rep.error(f"{loc}.custom_collision", f"published lists collide with custom domain lists: {cols}")
 
 
+def validate_python_fstrings(scripts_dir: Path, rep: Reporter) -> None:
+    if not scripts_dir.is_dir():
+        return
+    fstart = getattr(tokenize, "FSTRING_START", None)
+    fend = getattr(tokenize, "FSTRING_END", None)
+    for py_path in sorted(scripts_dir.rglob("*.py")):
+        if not py_path.is_file():
+            continue
+        try:
+            rel = str(py_path.relative_to(ROOT))
+        except ValueError:
+            rel = str(py_path)
+        text = py_path.read_text(encoding="utf-8")
+        try:
+            compile(text, str(py_path), "exec")
+        except SyntaxError as exc:
+            rep.error(f"{rel}:{exc.lineno or 1}", f"Python syntax error: {exc.msg}")
+            continue
+        if fstart is None or fend is None:
+            continue
+        raw_lines = text.splitlines()
+        brace_stack: list[int] = []
+        reported_lines: set[int] = set()
+        prev_inside = False
+        prev_end = (0, 0)
+        try:
+            for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+                inside_before = any(d > 0 for d in brace_stack)
+                if prev_inside and inside_before and tok.start[0] > prev_end[0]:
+                    tail = raw_lines[prev_end[0] - 1][prev_end[1]:]
+                    if "\\" in tail and prev_end[0] not in reported_lines:
+                        reported_lines.add(prev_end[0])
+                        rep.error(f"{rel}:{prev_end[0]}", "f-string expression must not contain backslashes (Python 3.11 compatibility)")
+                if tok.type == fstart:
+                    brace_stack.append(0)
+                elif tok.type == fend:
+                    if brace_stack:
+                        brace_stack.pop()
+                elif brace_stack and tok.type == tokenize.OP and tok.string == "{":
+                    brace_stack[-1] += 1
+                elif brace_stack and tok.type == tokenize.OP and tok.string == "}":
+                    if brace_stack[-1] > 0:
+                        brace_stack[-1] -= 1
+                elif inside_before and "\\" in tok.string:
+                    line_no = tok.start[0]
+                    if line_no not in reported_lines:
+                        reported_lines.add(line_no)
+                        rep.error(f"{rel}:{line_no}", "f-string expression must not contain backslashes (Python 3.11 compatibility)")
+                prev_inside = any(d > 0 for d in brace_stack)
+                prev_end = tok.end
+        except tokenize.TokenError as exc:
+            rep.error(rel, f"tokenize error: {exc}")
+
+
+def dump_upstreams_tsv(path: Path) -> None:
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    for sec in ("domain", "ip"):
+        for n, s in cfg[sec].items():
+            for k in ("url", "parser", "trust"):
+                print(f"{sec}.{n}.{k}\t{s[k]}")
+            h = s["health"]
+            for k in ("min_entries", "min_raw_bytes"):
+                print(f"{sec}.{n}.{k}\t{h[k]}")
+    for g, asns in cfg.get("asn_groups", {}).items():
+        print(f"asn.{g}\t" + " ".join(map(str, asns)))
+    print("cn.exclude_registry_asns\t" + ",".join(map(str, cfg.get("cn_exclude_registry_asns", []))))
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description="Validate repository config files.")
     p.add_argument("--upstreams", default=str(ROOT / "config" / "upstreams.json"))
     p.add_argument("--domain-platform-capabilities", default=str(ROOT / "config" / "domain-platform-capabilities.json"))
     p.add_argument("--domain-publish-policy", default=str(ROOT / "config" / "domain-publish-policy.json"))
+    p.add_argument("--scripts-dir", default=str(ROOT / "scripts"))
+    p.add_argument("--dump-upstreams-tsv", action="store_true")
     args = p.parse_args()
+    if args.dump_upstreams_tsv:
+        try:
+            dump_upstreams_tsv(Path(args.upstreams))
+            return 0
+        except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
+            print(f"failed to dump upstreams TSV: {exc}", file=sys.stderr)
+            return 1
     rep = Reporter()
     validate_upstreams(_load_obj(Path(args.upstreams), rep), rep)
     try: load_platform_capabilities(Path(args.domain_platform_capabilities))
     except (OSError, ValueError, json.JSONDecodeError) as exc: rep.error("domain_platform_capabilities", str(exc))
     validate_domain_publish_policy(_load_obj(Path(args.domain_publish_policy), rep), rep)
+    validate_python_fstrings(Path(args.scripts_dir), rep)
     if not rep.ok: rep.emit(); return 1
     print("config lint passed"); return 0
 

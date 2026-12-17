@@ -1,4 +1,6 @@
 import importlib.util
+import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -108,6 +110,159 @@ class UpdateDependenciesTests(unittest.TestCase):
             # One blocked file must not leave the other action half-updated.
             self.assertEqual(original_workflow, workflow.read_text(encoding="utf-8"))
             self.assertEqual(original_action, action.read_text(encoding="utf-8"))
+
+    def _sample_common_with_digests(self) -> str:
+        return (
+            'SING_BOX_VERSION="1.14.9"\n'
+            f'SING_BOX_SHA256_LINUX_AMD64="{"0" * 64}"\n'
+            f'SING_BOX_SHA256_LINUX_ARM64="{"1" * 64}"\n'
+            f'SING_BOX_SHA256_DARWIN_AMD64="{"2" * 64}"\n'
+            f'SING_BOX_SHA256_DARWIN_ARM64="{"3" * 64}"\n'
+            'MIHOMO_VERSION="1.19.35"\n'
+            f'MIHOMO_SHA256_LINUX_AMD64="{"4" * 64}"\n'
+            f'MIHOMO_SHA256_LINUX_ARM64="{"5" * 64}"\n'
+            f'MIHOMO_SHA256_DARWIN_AMD64="{"6" * 64}"\n'
+            f'MIHOMO_SHA256_DARWIN_ARM64="{"7" * 64}"\n'
+        )
+
+    def test_update_compilers_updates_versions_and_sha256_digests(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            common = root / "scripts/lib/common.sh"
+            common.parent.mkdir(parents=True)
+            common.write_text(self._sample_common_with_digests(), encoding="utf-8")
+
+            resolved = {
+                "SagerNet/sing-box": "1.15.0",
+                "MetaCubeX/mihomo": "1.20.0",
+            }
+            digests = {
+                "SagerNet/sing-box": {
+                    "sing-box-1.15.0-linux-amd64.tar.gz": "a" * 64,
+                    "sing-box-1.15.0-linux-arm64.tar.gz": "b" * 64,
+                    "sing-box-1.15.0-darwin-amd64.tar.gz": "c" * 64,
+                    "sing-box-1.15.0-darwin-arm64.tar.gz": "d" * 64,
+                },
+                "MetaCubeX/mihomo": {
+                    "mihomo-linux-amd64-compatible-v1.20.0.gz": "e" * 64,
+                    "mihomo-linux-arm64-v1.20.0.gz": "f" * 64,
+                    "mihomo-darwin-amd64-compatible-v1.20.0.gz": "8" * 64,
+                    "mihomo-darwin-arm64-v1.20.0.gz": "9" * 64,
+                },
+            }
+
+            with mock.patch.object(updater, "ROOT", root):
+                changed = updater.update_compilers(resolved=resolved, digests=digests)
+
+            updated = common.read_text(encoding="utf-8")
+            self.assertIn('SING_BOX_VERSION="1.15.0"', updated)
+            self.assertIn(f'SING_BOX_SHA256_LINUX_AMD64="{"a" * 64}"', updated)
+            self.assertIn(f'SING_BOX_SHA256_LINUX_ARM64="{"b" * 64}"', updated)
+            self.assertIn(f'SING_BOX_SHA256_DARWIN_AMD64="{"c" * 64}"', updated)
+            self.assertIn(f'SING_BOX_SHA256_DARWIN_ARM64="{"d" * 64}"', updated)
+            self.assertIn('MIHOMO_VERSION="1.20.0"', updated)
+            self.assertIn(f'MIHOMO_SHA256_LINUX_AMD64="{"e" * 64}"', updated)
+            self.assertIn(f'MIHOMO_SHA256_LINUX_ARM64="{"f" * 64}"', updated)
+            self.assertIn(f'MIHOMO_SHA256_DARWIN_AMD64="{"8" * 64}"', updated)
+            self.assertIn(f'MIHOMO_SHA256_DARWIN_ARM64="{"9" * 64}"', updated)
+            self.assertIn("compiler sing-box 1.14.9 -> 1.15.0", changed)
+            self.assertIn("compiler mihomo 1.19.35 -> 1.20.0", changed)
+            self.assertEqual(10, len(changed))
+
+    def test_update_compilers_missing_digest_fails_closed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            common = root / "scripts/lib/common.sh"
+            common.parent.mkdir(parents=True)
+            original = self._sample_common_with_digests()
+            common.write_text(original, encoding="utf-8")
+
+            resolved = {
+                "SagerNet/sing-box": "1.15.0",
+                "MetaCubeX/mihomo": "1.20.0",
+            }
+            digests = {
+                "SagerNet/sing-box": {
+                    "sing-box-1.15.0-linux-amd64.tar.gz": "a" * 64,
+                    "sing-box-1.15.0-linux-arm64.tar.gz": "b" * 64,
+                    "sing-box-1.15.0-darwin-amd64.tar.gz": "c" * 64,
+                    "sing-box-1.15.0-darwin-arm64.tar.gz": "d" * 64,
+                },
+                "MetaCubeX/mihomo": {
+                    "mihomo-linux-amd64-compatible-v1.20.0.gz": "e" * 64,
+                    "mihomo-linux-arm64-v1.20.0.gz": "f" * 64,
+                    "mihomo-darwin-amd64-compatible-v1.20.0.gz": "8" * 64,
+                    # darwin-arm64 intentionally missing
+                },
+            }
+
+            with mock.patch.object(updater, "ROOT", root):
+                with self.assertRaisesRegex(RuntimeError, "mihomo-darwin-arm64-v1.20.0.gz"):
+                    updater.update_compilers(resolved=resolved, digests=digests)
+
+            self.assertEqual(original, common.read_text(encoding="utf-8"))
+
+    def test_update_compilers_malformed_digest_fails_closed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            common = root / "scripts/lib/common.sh"
+            common.parent.mkdir(parents=True)
+            original = self._sample_common_with_digests()
+            common.write_text(original, encoding="utf-8")
+
+            resolved = {
+                "SagerNet/sing-box": "1.15.0",
+                "MetaCubeX/mihomo": "1.20.0",
+            }
+            digests = {
+                "SagerNet/sing-box": {
+                    "sing-box-1.15.0-linux-amd64.tar.gz": "not-a-valid-sha256",
+                    "sing-box-1.15.0-linux-arm64.tar.gz": "b" * 64,
+                    "sing-box-1.15.0-darwin-amd64.tar.gz": "c" * 64,
+                    "sing-box-1.15.0-darwin-arm64.tar.gz": "d" * 64,
+                },
+                "MetaCubeX/mihomo": {
+                    "mihomo-linux-amd64-compatible-v1.20.0.gz": "e" * 64,
+                    "mihomo-linux-arm64-v1.20.0.gz": "f" * 64,
+                    "mihomo-darwin-amd64-compatible-v1.20.0.gz": "8" * 64,
+                    "mihomo-darwin-arm64-v1.20.0.gz": "9" * 64,
+                },
+            }
+
+            with mock.patch.object(updater, "ROOT", root):
+                with self.assertRaisesRegex(RuntimeError, "SHA-256"):
+                    updater.update_compilers(resolved=resolved, digests=digests)
+
+            self.assertEqual(original, common.read_text(encoding="utf-8"))
+
+    def test_latest_release_populates_release_assets_cache(self):
+        payload = {
+            "tag_name": "v1.15.0",
+            "assets": [
+                {
+                    "name": "sing-box-1.15.0-linux-amd64.tar.gz",
+                    "digest": f"sha256:{'a' * 64}",
+                },
+                {
+                    "name": "checksums.txt",
+                    "digest": None,
+                },
+                {
+                    "name": "other.bin",
+                    "digest": "sha512:deadbeef",
+                },
+            ],
+        }
+        fake_resp = io.BytesIO(json.dumps(payload).encode("utf-8"))
+
+        with mock.patch.dict(updater._RELEASE_ASSETS, {}, clear=True), \
+            mock.patch.object(updater.urllib.request, "urlopen", return_value=fake_resp):
+            version = updater.latest_release("SagerNet/sing-box")
+            self.assertEqual("1.15.0", version)
+            self.assertEqual(
+                {"sing-box-1.15.0-linux-amd64.tar.gz": "a" * 64},
+                updater._RELEASE_ASSETS["SagerNet/sing-box"],
+            )
 
 
 if __name__ == "__main__":

@@ -14,4 +14,5 @@
 | 中国大陆 IP (`ip/cn`) | [misakaio/chnroutes2](https://github.com/misakaio/chnroutes2) | 中国大陆路由 IP 段（CC-BY-SA-4.0） |
 | 中国大陆 IP (`ip/cn`) | [metowolf/iplist](https://github.com/metowolf/iplist) | 中国内地 IPv4 补充列表（`data/special/china.txt`） |
 | 中国大陆 IP (`ip/cn`) | [ipverse/country-ip-blocks](https://github.com/ipverse/country-ip-blocks) | 中国 IPv6 聚合列表（`country/cn/ipv6-aggregated.txt`，CC0-1.0） |
-| 服务 IP 与出海云过滤 (`ip/apple`、`ip/facebook`、`ip/google`、`ip/netflix`、`ip/twitter`、`ip/cn`) | [iptoasn.com](https://iptoasn.com/) | IP 与 ASN 归属数据库（PDDL v1.0） |
+| Google 服务 IP (`ip/google`) | [Google Official IP Ranges](https://support.google.com/a/answer/10026322) | Google 官方公开网段（`goog.json` 剔除 GCP 客户段 `cloud.json`） |
+| 服务 IP 与出海云过滤 (`ip/apple`、`ip/facebook`、`ip/netflix`、`ip/twitter`、`ip/cn`) | [iptoasn.com](https://iptoasn.com/) | IP 与 ASN 归属数据库（PDDL v1.0） |

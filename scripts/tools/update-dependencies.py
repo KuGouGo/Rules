@@ -12,6 +12,22 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPILERS = {"SING_BOX_VERSION": "SagerNet/sing-box", "MIHOMO_VERSION": "MetaCubeX/mihomo"}
+COMPILER_ASSETS: dict[str, tuple[tuple[str, str], ...]] = {
+    "SagerNet/sing-box": (
+        ("SING_BOX_SHA256_LINUX_AMD64", "sing-box-{version}-linux-amd64.tar.gz"),
+        ("SING_BOX_SHA256_LINUX_ARM64", "sing-box-{version}-linux-arm64.tar.gz"),
+        ("SING_BOX_SHA256_DARWIN_AMD64", "sing-box-{version}-darwin-amd64.tar.gz"),
+        ("SING_BOX_SHA256_DARWIN_ARM64", "sing-box-{version}-darwin-arm64.tar.gz"),
+    ),
+    "MetaCubeX/mihomo": (
+        ("MIHOMO_SHA256_LINUX_AMD64", "mihomo-linux-amd64-compatible-v{version}.gz"),
+        ("MIHOMO_SHA256_LINUX_ARM64", "mihomo-linux-arm64-v{version}.gz"),
+        ("MIHOMO_SHA256_DARWIN_AMD64", "mihomo-darwin-amd64-compatible-v{version}.gz"),
+        ("MIHOMO_SHA256_DARWIN_ARM64", "mihomo-darwin-arm64-v{version}.gz"),
+    ),
+}
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_RELEASE_ASSETS: dict[str, dict[str, str]] = {}
 ACTION_FILES = sorted([*ROOT.glob(".github/workflows/*.yml"), *ROOT.glob(".github/workflows/*.yaml"), *ROOT.glob(".github/actions/**/action.yml"), *ROOT.glob(".github/actions/**/action.yaml")])
 TRACKED_ACTIONS = {"actions/setup-python": 7, "actions/cache": 6, "actions/upload-artifact": 7, "actions/download-artifact": 8}
 
@@ -19,7 +35,14 @@ TRACKED_ACTIONS = {"actions/setup-python": 7, "actions/cache": 6, "actions/uploa
 def latest_release(repo: str) -> str:
     req = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases/latest", headers={"Accept": "application/vnd.github+json"})
     if token := os.environ.get("GITHUB_TOKEN"): req.add_header("Authorization", f"Bearer {token}")
-    with urllib.request.urlopen(req, timeout=30) as resp: return json.load(resp)["tag_name"].removeprefix("v")
+    with urllib.request.urlopen(req, timeout=30) as resp: payload = json.load(resp)
+    assets: dict[str, str] = {}
+    for asset in payload.get("assets", []):
+        name, digest = asset.get("name"), asset.get("digest")
+        if isinstance(name, str) and isinstance(digest, str) and digest.startswith("sha256:"):
+            assets[name] = digest.removeprefix("sha256:")
+    _RELEASE_ASSETS[repo] = assets
+    return payload["tag_name"].removeprefix("v")
 
 
 def latest_tag_in_major(repo: str, major: int) -> tuple[str, str]:
@@ -30,15 +53,32 @@ def latest_tag_in_major(repo: str, major: int) -> tuple[str, str]:
     return max(versions, key=lambda item: [int(x) for x in item[0][1:].split(".")])
 
 
-def update_compilers(resolved: dict[str, str] | None = None) -> list[str]:
+def update_compilers(resolved: dict[str, str] | None = None, digests: dict[str, dict[str, str]] | None = None) -> list[str]:
     path = ROOT / "scripts/lib/common.sh"
     src, resolved, changed = path.read_text(encoding="utf-8"), ({r: latest_release(r) for r in COMPILERS.values()} if resolved is None else resolved), []
+    digest_map = _RELEASE_ASSETS if digests is None else digests
     for var, repo in COMPILERS.items():
         latest, m = resolved[repo], re.search(rf'^{var}="([0-9.]+)"$', src, re.M)
         if not m: raise RuntimeError(f"{path} 中未找到 {var}")
         if m.group(1) != latest:
             src = src.replace(f'{var}="{m.group(1)}"', f'{var}="{latest}"', 1)
             changed.append(f"compiler {repo.split('/')[1]} {m.group(1)} -> {latest}")
+        asset_specs = COMPILER_ASSETS.get(repo, ())
+        sha_matches = [(sha_var, asset_tpl, re.search(rf'^{sha_var}="([^"]*)"$', src, re.M)) for sha_var, asset_tpl in asset_specs]
+        present_sha = [item for item in sha_matches if item[2] is not None]
+        if present_sha:
+            if len(present_sha) != len(asset_specs):
+                missing_vars = [sha_var for sha_var, _, sm in sha_matches if sm is None]
+                raise RuntimeError(f"{path} 缺少 {repo} 的校验和变量: {', '.join(missing_vars)}")
+            repo_digests = digest_map.get(repo, {})
+            for sha_var, asset_tpl, sm in sha_matches:
+                asset_name = asset_tpl.format(version=latest)
+                expected_digest = repo_digests.get(asset_name)
+                if not isinstance(expected_digest, str) or not SHA256_RE.fullmatch(expected_digest):
+                    raise RuntimeError(f"{repo} 缺少或包含无效 SHA-256 摘要 ({asset_name}): {expected_digest!r}")
+                if sm.group(1) != expected_digest:
+                    src = src.replace(f'{sha_var}="{sm.group(1)}"', f'{sha_var}="{expected_digest}"', 1)
+                    changed.append(f"checksum {sha_var} -> {expected_digest}")
     if changed: path.write_text(src, encoding="utf-8")
     return changed
 
