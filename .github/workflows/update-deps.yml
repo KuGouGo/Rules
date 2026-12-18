@@ -61,7 +61,7 @@ jobs:
           # changes .github/workflows, because that push requires the workflows scope.
           if ! git push --force-with-lease origin automation/dependency-updates; then
             if git diff-tree --no-commit-id --name-only -r HEAD | grep -q '^\.github/workflows/'; then
-              echo "::error::Push rejected while the commit changes a workflow file. Set RULES_AUTOMATION_TOKEN to a classic PAT with repo and workflow scopes. The default GITHUB_TOKEN cannot push .github/workflows changes." >&2
+              echo "::error::Push rejected while the commit changes a workflow file. Set RULES_AUTOMATION_TOKEN to a repo-scoped fine-grained PAT with Contents, Pull requests, Actions, and Workflows set to Read and write. The default GITHUB_TOKEN cannot push .github/workflows changes." >&2
             else
               echo "::error::Push rejected. Check that the checkout token can write refs/heads/automation/dependency-updates." >&2
             fi
