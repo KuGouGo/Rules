@@ -174,6 +174,42 @@ ARTIFACT_SOURCE_SHA="$SOURCE_SHA" \
   }
 grep -F 'publishing branches atomically' "$TMP_DIR/republish.log" >/dev/null
 
+FP="$(printf 'a%.0s' $(seq 1 64))"
+printf '%s\n' "$FP" > "$REPO/.output/INPUTS_FINGERPRINT"
+ARTIFACT_SOURCE_SHA="$SOURCE_SHA" \
+  "$REPO/scripts/commands/publish-branches.sh" >"$TMP_DIR/fp-publish.log" 2>&1 || {
+    echo "test failed: fingerprint-only publish failed" >&2
+    cat "$TMP_DIR/fp-publish.log" >&2
+    exit 1
+  }
+grep -F 'surge artifact tree unchanged, inputs fingerprint changed' "$TMP_DIR/fp-publish.log" >/dev/null
+for branch in "${BRANCHES[@]}"; do
+  if ! git --git-dir="$REMOTE" log -1 --format=%B "refs/heads/$branch" | grep -F "[inputs $FP]" >/dev/null; then
+    echo "test failed: $branch publish commit missing inputs fingerprint tag" >&2
+    exit 1
+  fi
+done
+git --git-dir="$REMOTE" log -1 --format=%B refs/heads/surge \
+  | python3 "$REPO/scripts/tools/inputs_fingerprint.py" extract | grep -Fx "$FP" >/dev/null || {
+    echo "test failed: inputs_fingerprint.py extract did not return the recorded fingerprint" >&2
+    exit 1
+  }
+ARTIFACT_SOURCE_SHA="$SOURCE_SHA" \
+  "$REPO/scripts/commands/publish-branches.sh" >"$TMP_DIR/fp-skip.log" 2>&1 || {
+    echo "test failed: unchanged fingerprint publish run failed" >&2
+    cat "$TMP_DIR/fp-skip.log" >&2
+    exit 1
+  }
+grep -F 'all publish branches unchanged, skip push' "$TMP_DIR/fp-skip.log" >/dev/null
+printf 'not-a-fingerprint\n' > "$REPO/.output/INPUTS_FINGERPRINT"
+if ARTIFACT_SOURCE_SHA="$SOURCE_SHA" \
+  "$REPO/scripts/commands/publish-branches.sh" >"$TMP_DIR/fp-bad.log" 2>&1; then
+  echo "test failed: publish accepted an invalid INPUTS_FINGERPRINT" >&2
+  exit 1
+fi
+grep -F 'invalid INPUTS_FINGERPRINT' "$TMP_DIR/fp-bad.log" >/dev/null
+rm -f "$REPO/.output/INPUTS_FINGERPRINT"
+
 before_stale="$(git --git-dir="$REMOTE" rev-parse refs/heads/surge)"
 if ARTIFACT_SOURCE_SHA="0000000000000000000000000000000000000000" \
   "$REPO/scripts/commands/publish-branches.sh" >"$TMP_DIR/stale.log" 2>&1; then

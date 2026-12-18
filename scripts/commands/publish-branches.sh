@@ -14,6 +14,11 @@ DLC_SHORT=""
 if [ -f "$ARTIFACT_ROOT/SOURCES.json" ]; then
   DLC_SHORT="$(python3 "$ROOT/scripts/tools/artifact_stats.py" read-dlc-commit "$ARTIFACT_ROOT/SOURCES.json")"
 fi
+INPUTS_FP=""
+if [ -f "$ARTIFACT_ROOT/INPUTS_FINGERPRINT" ]; then
+  INPUTS_FP="$(tr -d '[:space:]' < "$ARTIFACT_ROOT/INPUTS_FINGERPRINT")"
+  if ! [[ "$INPUTS_FP" =~ ^[0-9a-f]{64}$ ]]; then echo "invalid INPUTS_FINGERPRINT: $INPUTS_FP" >&2; exit 1; fi
+fi
 CAPABILITY_REGISTRY="$(python3 "$ROOT/scripts/tools/platform_capabilities.py" shell-registry)"
 
 copy_artifacts() {
@@ -46,7 +51,7 @@ assert_branch_layout() {
 
 prepare_branch() {
   local branch="$1" domain_dir="$2" ip_dir="$3" dom_ext="$4" ip_ext="$5"
-  local template="$ROOT/templates/branch-readmes/${branch}.md" local_tree remote_tree remote_commit commit
+  local template="$ROOT/templates/branch-readmes/${branch}.md" local_tree remote_tree remote_commit remote_message commit
   if [ ! -f "$template" ]; then echo "missing publish README template: $template" >&2; exit 1; fi
 
   git checkout --orphan "$branch" >/dev/null 2>&1
@@ -62,15 +67,22 @@ prepare_branch() {
   local_tree="$(git write-tree)"
   remote_tree="$(git -C "$ROOT" rev-parse --verify "origin/$branch^{tree}" 2>/dev/null || true)"
   remote_commit="$(git -C "$ROOT" rev-parse --verify "origin/$branch^{commit}" 2>/dev/null || true)"
+  remote_message=""
+  if [ -n "$remote_commit" ]; then remote_message="$(git -C "$ROOT" log -1 --format=%B "$remote_commit" 2>/dev/null || true)"; fi
 
   if [ -n "$remote_tree" ] && [ "$local_tree" = "$remote_tree" ]; then
-    echo "$branch artifact tree unchanged"
+    if [ -n "$INPUTS_FP" ] && [[ "$remote_message" != *"[inputs ${INPUTS_FP}]"* ]]; then
+      PUBLISH_COHORT_CHANGED=1
+      echo "$branch artifact tree unchanged, inputs fingerprint changed"
+    else
+      echo "$branch artifact tree unchanged"
+    fi
   else
     PUBLISH_COHORT_CHANGED=1
     echo "$branch artifact tree changed"
   fi
 
-  commit="$(git commit-tree "$local_tree" -m "chore: publish ${branch} artifacts [source ${SOURCE_SHA}]${DLC_SHORT:+ [dlc ${DLC_SHORT}]}")"
+  commit="$(git commit-tree "$local_tree" -m "chore: publish ${branch} artifacts [source ${SOURCE_SHA}]${DLC_SHORT:+ [dlc ${DLC_SHORT}]}${INPUTS_FP:+ [inputs ${INPUTS_FP}]}")"
   git update-ref "refs/heads/$branch" "$commit"
   printf '%s\t%s\t%s\n' "$branch" "$commit" "$remote_commit" >> "$PUBLISH_QUEUE_FILE"
   if [ "$DRY_RUN" = "1" ]; then
