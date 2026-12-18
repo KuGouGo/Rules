@@ -1,0 +1,33 @@
+# Tool configuration only; this repository is not a Python package.
+
+[tool.ruff]
+target-version = "py311"
+line-length = 200
+src = ["scripts/tools", "scripts/tests/python"]
+extend-exclude = [".venv", ".tmp", ".output", ".bin"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP", "SIM", "PLE", "PLW", "RUF100"]
+ignore = [
+  "E701", # one-line compound statements are an accepted local style
+  "E702",
+  "E731", # small named lambdas are used as local key functions
+  "PLW2901", # loop variables are intentionally normalized in place
+  "SIM102", # nested ifs often mirror validation structure
+  "SIM103",
+  "SIM105", # explicit try/except/pass is clearer than contextlib.suppress here
+  "SIM115", # file handles are opened conditionally and then managed with `with`
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["_paths"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["scripts/tools", "scripts/tests/python"]
+mypy_path = "scripts/tools:scripts/tests/python"
+explicit_package_bases = true
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true

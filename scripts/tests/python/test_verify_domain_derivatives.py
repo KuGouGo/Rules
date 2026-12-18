@@ -31,6 +31,7 @@ class VerifyDomainDerivativesTest(unittest.TestCase):
     def run_tool(self, manifest_path):
         return subprocess.run(
             [sys.executable, str(TOOL), str(manifest_path), "500"],
+            check=False,
             capture_output=True,
             text=True,
         )

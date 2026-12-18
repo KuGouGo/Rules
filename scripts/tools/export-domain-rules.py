@@ -18,10 +18,18 @@ from domain_publish_policy import (
     load_publish_policy,
 )
 from domain_rules import (
-    GEOGRAPHIC_BASE_EXCLUDED_ATTRS, UNWANTED_DLC_ATTRS, DlcInclude, DlcRule,
-    capability_supports_domain_rule, compact_domain_rules, has_suffix_ancestor,
-    load_dlc_tree, parse_classical_domain_file, render_classical_domain_lines,
-    render_mihomo_domain_entry, resolve_dlc_name,
+    GEOGRAPHIC_BASE_EXCLUDED_ATTRS,
+    UNWANTED_DLC_ATTRS,
+    DlcInclude,
+    DlcRule,
+    capability_supports_domain_rule,
+    compact_domain_rules,
+    has_suffix_ancestor,
+    load_dlc_tree,
+    parse_classical_domain_file,
+    render_classical_domain_lines,
+    render_mihomo_domain_entry,
+    resolve_dlc_name,
 )
 from platform_capabilities import Capability, load_platform_capabilities
 
@@ -59,7 +67,10 @@ def _print_batch_skips(totals: dict[str, dict[str, int]], affected: dict[str, se
         print(f"domain batch summary: {pname} skips unsupported rules in {len(affected[pname])} list(s): {details}", file=sys.stderr)
 
 def _collect_rules_and_attrs(rules: list[DlcRule]) -> tuple[list[DlcRule], dict[str, list[DlcRule]]]:
-    unique, by_attr, seen, seen_attr = [], {}, set(), {}
+    unique: list[DlcRule] = []
+    by_attr: dict[str, list[DlcRule]] = {}
+    seen: set[tuple[str, str]] = set()
+    seen_attr: dict[str, set[tuple[str, str]]] = {}
     for r in rules:
         key = (r.kind, r.value)
         if key not in seen: seen.add(key); unique.append(r)
@@ -101,7 +112,8 @@ def _write_lines(lines: list[str], output_file: Path) -> None:
     output_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 def _egern_text(rules: list[DlcRule]) -> str:
-    secs, seen = {v: [] for v in EGERN_MAP.values()}, {v: set() for v in EGERN_MAP.values()}
+    secs: dict[str, list[str]] = {v: [] for v in EGERN_MAP.values()}
+    seen: dict[str, set[str]] = {v: set() for v in EGERN_MAP.values()}
     for r in rules:
         if (t := EGERN_MAP.get(r.kind)) and r.value not in seen[t]: seen[t].add(r.value); secs[t].append(r.value)
     chunks = [f"{k}:\n" + "\n".join("  - '" + v.replace("'", "''") + "'" for v in secs[k]) for k in ("domain_set", "domain_suffix_set", "domain_keyword_set", "domain_regex_set") if secs[k]]
@@ -126,7 +138,8 @@ def _mihomo_lines(input_file: Path, rules: list[DlcRule], print_summary: bool = 
     return entries
 
 def _singbox_json_text(rules: list[DlcRule]) -> str:
-    payload, unsup = {}, PLATFORMS["sing-box"].domain.unsupported_kinds
+    payload: dict[str, list[str]] = {}
+    unsup = PLATFORMS["sing-box"].domain.unsupported_kinds
     for r in rules:
         if r.kind not in unsup:
             if (t := SINGBOX_MAP.get(r.kind)) is None: raise ValueError(f"unsupported sing-box domain mapping for {r.kind}")
@@ -196,7 +209,8 @@ def export_lists(data_dir: Path, output_dir: Path, publish_policy: Path | None =
     strip_unwanted = lambda rs: [r for r in rs if not is_unwanted(r)]
     filter_base = lambda n, rs: rs if not (ex := GEOGRAPHIC_BASE_EXCLUDED_ATTRS.get(n)) else [r for r in rs if ex.isdisjoint(r.attrs)]
 
-    global_cn, global_not_cn = {}, {}
+    global_cn: dict[tuple[str, str], DlcRule] = {}
+    global_not_cn: dict[tuple[str, str], DlcRule] = {}
     for rs in all_raw:
         for r in rs:
             if r.attrs and not is_unwanted(r):
@@ -222,7 +236,8 @@ def export_lists(data_dir: Path, output_dir: Path, publish_policy: Path | None =
     if renames and (cols := sorted(set(renames.values()) & (selected - set(renames)))):
         raise ValueError("publish policy output_renames collides with selected lists: " + ", ".join(cols))
 
-    skip_totals, skip_affected = {}, {}
+    skip_totals: dict[str, dict[str, int]] = {}
+    skip_affected: dict[str, set[str]] = {}
     def write_set(out_name: str, rules: list[DlcRule]) -> None:
         compacted, _ = compact_domain_rules(rules)
         if not compacted: print(f"warning: skipping empty rule set: {out_name}", file=sys.stderr); return
@@ -260,7 +275,10 @@ def write_domain_rule_manifest(rule_dir: Path, output_file: Path) -> None:
     for f in files:
         if (rs := _regional_suffix(f.stem)) and (rb := _regional_base(f.stem)): pairs.setdefault(rb, set()).add(rs)
     rp = {b: sorted(s) for b, s in sorted(pairs.items())}
-    lists, by_kind, by_attr, by_rs = [], {}, {}, {}
+    lists: list[dict[str, object]] = []
+    by_kind: dict[str, int] = {}
+    by_attr: dict[str, int] = {}
+    by_rs: dict[str, int] = {}
     for f in files:
         c = _classify_name(f.stem)
         e: dict[str, object] = {"name": f.stem, "file": f.name, "rules": len(_parse_classical(f)), **c}

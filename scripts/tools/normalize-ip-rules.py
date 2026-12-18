@@ -47,7 +47,8 @@ def _load_discover_module():
 
 
 def _read_cidr_files(paths: list[Path]) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
-    v4, v6 = [], []
+    v4: list[tuple[int, int]] = []
+    v6: list[tuple[int, int]] = []
     for path in paths:
         for line in path.read_text(encoding="utf-8").splitlines():
             if cidr := line.strip():
@@ -57,7 +58,8 @@ def _read_cidr_files(paths: list[Path]) -> tuple[list[tuple[int, int]], list[tup
 
 
 def extract_text_cidrs(input_file: Path, output_file: Path) -> None:
-    v4, v6 = [], []
+    v4: list[tuple[int, int]] = []
+    v6: list[tuple[int, int]] = []
     for line_no, raw in enumerate(input_file.read_text(encoding="utf-8").splitlines(), start=1):
         if not (line := raw.split("#", 1)[0].strip()):
             continue
@@ -73,7 +75,8 @@ def extract_google_ipranges_json(input_file: Path, output_file: Path) -> None:
     payload = json.loads(input_file.read_text(encoding="utf-8"))
     if not isinstance(payload, dict) or not isinstance(payload.get("prefixes"), list):
         raise ValueError(f"{input_file}: google ipranges JSON must be an object containing a prefixes list")
-    v4, v6 = [], []
+    v4: list[tuple[int, int]] = []
+    v6: list[tuple[int, int]] = []
     for idx, item in enumerate(payload["prefixes"], start=1):
         if not isinstance(item, dict):
             raise ValueError(f"{input_file}: prefixes[{idx}] must be an object")
@@ -260,8 +263,8 @@ def process_iptoasn(
         for g, s in asn_groups.items()
     }
     for g in sorted(groups):
-        e = groups[g]
-        print(f"asn groups effective: {g} seed={len(e['seed'])} discovered={len(e['discovered'])} effective={len(e['effective'])}")
+        grp = groups[g]
+        print(f"asn groups effective: {g} seed={len(grp['seed'])} discovered={len(grp['discovered'])} effective={len(grp['effective'])}")
     atomic_write_text(effective_asn_output, json.dumps({"groups": groups}, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
 
     ex_v4, ex_v6 = [], []
@@ -323,7 +326,8 @@ def _write_egern_cidrs(cidrs: list[str], output_file: Path) -> None:
     cap = _platforms()["egern"].ip
     if cap.format != "yaml" or cap.compiler != "none":
         raise ValueError("unsupported egern IP renderer implementation")
-    m4, m6, secs = cap.mapping_for("IP-CIDR"), cap.mapping_for("IP-CIDR6"), {}
+    m4, m6 = cap.mapping_for("IP-CIDR"), cap.mapping_for("IP-CIDR6")
+    secs: dict[str, list[str]] = {}
     for c in cidrs:
         secs.setdefault(m6 if ":" in c else m4, []).append(c)
     chunks = [f"{t}:\n" + "\n".join(f"  - '{v}'" for v in vals) for t, vals in secs.items()]

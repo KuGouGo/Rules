@@ -4,12 +4,15 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
+
+if TYPE_CHECKING:
+    from domain_rules import DomainRuleLike
 
 SCHEMA_VERSION, GEO_CN, GEO_NOT_CN = 6, "geolocation-cn", "geolocation-!cn"
 PER_CATEGORY_CN_DERIVATIVES = frozenset({"apple", "google", "microsoft", "steam"})
 _FIELDS = {"schema_version", "geographic_roots", "geolocation_cn", "geolocation_not_cn", "standalone", "compatibility_replacements", "output_renames"}
-_R = TypeVar("_R")
+_R = TypeVar("_R", bound="DomainRuleLike")
 
 
 def filter_geo_not_cn_against_cn(not_cn_rules: list[_R], cn_rules: list[_R]) -> list[_R]:

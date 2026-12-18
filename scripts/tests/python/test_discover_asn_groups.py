@@ -31,6 +31,7 @@ def run(config: dict, snapshots: list[list[tuple[str, str, str, str, str]]]):
         output = root / "effective.json"
         result = subprocess.run(
             [sys.executable, str(TOOL), str(config_path), *map(str, snapshot_paths), str(output)],
+            check=False,
             capture_output=True,
             text=True,
         )
@@ -145,6 +146,7 @@ class DiscoverAsnGroupsTest(unittest.TestCase):
             output = Path(tmp) / "effective.json"
             result = subprocess.run(
                 [sys.executable, str(TOOL), str(CONFIG), str(snapshot), str(output)],
+                check=False,
                 capture_output=True,
                 text=True,
             )

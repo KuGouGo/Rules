@@ -2,7 +2,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import _paths
 from ip_rules import (
     cidr_is_global_fast,
     collapse_cidr_strings,

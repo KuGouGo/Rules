@@ -70,6 +70,8 @@ def find_domain_conflicts(rules: list[LocatedRule]) -> list[tuple[LocatedRule, L
 def find_ip_conflicts(rules: list[LocatedRule]) -> list[tuple[LocatedRule, LocatedRule]]:
     by_key: dict[tuple[str, int], list[tuple[int, int, LocatedRule]]] = defaultdict(list)
     for r in rules:
+        if r.ip_span is None:
+            raise TypeError(f"{r.location}: IP rule is missing its parsed span")
         ver, s, e = r.ip_span
         by_key[(r.file, ver)].append((s, e, r))
     conflicts: list[tuple[LocatedRule, LocatedRule]] = []
@@ -116,6 +118,8 @@ def find_cross_file_domain_overlaps(rules: list[LocatedRule]) -> list[tuple[Loca
 def find_cross_file_ip_overlaps(rules: list[LocatedRule]) -> list[tuple[LocatedRule, LocatedRule]]:
     by_ver: dict[int, list[tuple[int, int, LocatedRule]]] = defaultdict(list)
     for r in rules:
+        if r.ip_span is None:
+            raise TypeError(f"{r.location}: IP rule is missing its parsed span")
         ver, s, e = r.ip_span
         by_ver[ver].append((s, e, r))
     overlaps: list[tuple[LocatedRule, LocatedRule]] = []

@@ -18,8 +18,9 @@ def main() -> int:
     pol = json.loads(Path(a.config).read_text(encoding="utf-8"))[a.section][a.name]["health"]
     raw, norm = Path(a.raw), Path(a.normalized)
     raw_bytes = raw.stat().st_size if raw.is_file() else sum(e.stat().st_size for e in raw.rglob("*") if e.is_file()) if raw.is_dir() else 0
+    lines: list[str] = []
     if norm.is_dir(): entries: list[str] | list[Path] = [e for e in norm.rglob("*") if e.is_file()]
-    elif norm.is_file(): entries = [ln.strip() for ln in norm.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    elif norm.is_file(): entries = lines = [ln.strip() for ln in norm.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
     else: entries = []
     errors = []
     if raw_bytes < pol["min_raw_bytes"]: errors.append(f"raw bytes {raw_bytes} < {pol['min_raw_bytes']}")
@@ -29,7 +30,7 @@ def main() -> int:
             errors.append(f"unknown address family policy: {pol['family']}")
         else:
             versions, invalid = set(), 0
-            for ln in entries:
+            for ln in lines:
                 val = ln.split(",", 1)[-1].split(",", 1)[0] if ln.startswith("IP-CIDR") else ln
                 try: versions.add(parse_cidr_interval(val)[0])
                 except ValueError: invalid += 1

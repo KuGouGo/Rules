@@ -2,7 +2,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import _paths
 from domain_publish_policy import filter_geo_not_cn_against_cn
 from domain_rules import (
     DlcRule,

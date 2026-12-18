@@ -140,7 +140,9 @@ def intervals_to_cidrs(intervals: list[tuple[int, int]], version: int) -> list[s
 
 
 def collapse_cidr_strings(values: list[str]) -> list[str]:
-    v4, v6, invalid = [], [], []
+    v4: list[tuple[int, int]] = []
+    v6: list[tuple[int, int]] = []
+    invalid: list[str] = []
     for value in values:
         if not (cidr := value.strip()):
             continue
@@ -176,7 +178,9 @@ def cidr_is_global_fast(version: int, start: int, end: int, cidr_text: str = "")
 
 
 def parse_classical_ip_intervals(path: Path, *, require_canonical: bool = True) -> tuple[list[tuple[str, int, int, int, str, int]], list[str]]:
-    rows, errors, seen = [], [], {}
+    rows: list[tuple[str, int, int, int, str, int]] = []
+    errors: list[str] = []
+    seen: dict[str, int] = {}
     for line_no, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         line = strip_inline_comment(raw)
         if not line.strip():

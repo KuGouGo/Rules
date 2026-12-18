@@ -3,16 +3,17 @@ from __future__ import annotations
 
 import re
 import warnings
+from collections.abc import Mapping, Set
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NamedTuple, TypeVar
+from typing import NamedTuple, Protocol, TypeVar
 
 try:
     from re import _parser as _re_parser  # type: ignore[attr-defined]
 except ImportError:  # pragma: no cover - Python <3.11 fallback
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)
-        import sre_parse as _re_parser  # type: ignore[no-redef]
+        import sre_parse as _re_parser
 
 DOMAIN_RULE_TYPES = {"DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "DOMAIN-REGEX"}
 DOMAIN_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
@@ -50,7 +51,25 @@ DLC_KIND_ALIASES = {
     "keyword": "DOMAIN-KEYWORD", "domain-keyword": "DOMAIN-KEYWORD", "domain_keyword": "DOMAIN-KEYWORD",
     "regexp": "DOMAIN-REGEX", "regex": "DOMAIN-REGEX", "domain-regex": "DOMAIN-REGEX", "domain_regex": "DOMAIN-REGEX",
 }
-_R = TypeVar("_R")
+
+
+class DomainRuleLike(Protocol):
+    @property
+    def kind(self) -> str: ...
+
+    @property
+    def value(self) -> str: ...
+
+
+class DomainCapabilityLike(Protocol):
+    @property
+    def rule_mappings(self) -> Mapping[str, str]: ...
+
+    @property
+    def unsupported_kinds(self) -> Set[str]: ...
+
+
+_R = TypeVar("_R", bound=DomainRuleLike)
 
 
 @dataclass(frozen=True)
@@ -295,14 +314,14 @@ def _expand_nodes(nodes, cap: int) -> list[str] | None:
             ch = chr(av)
             acc = [p + ch for p in acc]
         elif op == _re_parser.CATEGORY and av == _re_parser.CATEGORY_DIGIT:
-            choices = list("0123456789")
+            choices: list[str] = list("0123456789")
             if len(acc) * len(choices) > cap:
                 return None
             acc = [p + c for p in acc for c in choices]
         elif op == _re_parser.IN:
             if not av or av[0][0] == _re_parser.NEGATE:
                 return None
-            choices: list[str] = []
+            choices = []
             seen_ch: set[str] = set()
             for iop, iav in av:
                 if iop == _re_parser.LITERAL:
@@ -645,10 +664,10 @@ def render_mihomo_domain_entry(kind: str, value: str, rule_mappings: dict[str, s
     raise ValueError(f"unsupported mihomo domain mapping implementation: {impl!r}")
 
 
-def capability_supports_domain_rule(capability: object, kind: str, value: str) -> bool:
-    if kind in getattr(capability, "unsupported_kinds"):
+def capability_supports_domain_rule(capability: DomainCapabilityLike, kind: str, value: str) -> bool:
+    if kind in capability.unsupported_kinds:
         return False
-    impl = getattr(capability, "rule_mappings").get(kind)
+    impl = capability.rule_mappings.get(kind)
     if impl is None:
         raise ValueError(f"rule kind {kind} is not classified by this implementation")
     if impl == "wildcard-regex":
@@ -659,7 +678,9 @@ def capability_supports_domain_rule(capability: object, kind: str, value: str) -
 
 
 def load_dlc_tree(data_dir: Path, *, collect_errors: list[str] | None = None) -> tuple[dict[str, list[DlcRule]], dict[str, list[DlcInclude]], dict[str, list[DlcRule]]]:
-    direct, includes, affiliated = {}, {}, {}
+    direct: dict[str, list[DlcRule]] = {}
+    includes: dict[str, list[DlcInclude]] = {}
+    affiliated: dict[str, list[DlcRule]] = {}
 
     def fail(label: str, line_no: int, msg: str) -> None:
         if collect_errors is not None:

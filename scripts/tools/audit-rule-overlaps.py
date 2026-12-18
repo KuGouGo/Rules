@@ -5,13 +5,22 @@ import argparse
 import json
 from collections import defaultdict
 from pathlib import Path
+from typing import Any, TypedDict, TypeVar
 
 from domain_rules import capability_supports_domain_rule, compact_domain_rules, parse_classical_domain_file
 from ip_rules import format_cidr, intervals_to_cidrs, merge_intervals, parse_classical_ip_intervals
 from platform_capabilities import load_platform_capabilities
 
+_K = TypeVar("_K")
 
-def _count_pairs(owners: dict[object, list[str]]) -> dict[tuple[str, str], int]:
+
+class _PlatformLoss(TypedDict):
+    unsupported_rules: int
+    affected_lists: int
+    by_kind: dict[str, int]
+
+
+def _count_pairs(owners: dict[_K, list[str]]) -> dict[tuple[str, str], int]:
     pairs: dict[tuple[str, str], int] = defaultdict(int)
     for names in owners.values():
         for i, a in enumerate(names):
@@ -79,10 +88,12 @@ def _intersect_cidr_bounds(
 
 def domain_and_platform_audit(root: Path) -> tuple[dict, dict]:
     caps = load_platform_capabilities().platforms
-    by_plat = {name: {"unsupported_rules": 0, "affected_lists": 0, "by_kind": {}} for name in caps}
+    by_plat: dict[str, _PlatformLoss] = {name: {"unsupported_rules": 0, "affected_lists": 0, "by_kind": {}} for name in caps}
     owners: dict[tuple[str, str], list[str]] = defaultdict(list)
     suffix_owners: dict[str, list[str]] = defaultdict(list)
-    lists, rules_by_list, internal = {}, {}, {}
+    lists: dict[str, int] = {}
+    rules_by_list: dict[str, set[tuple[str, str]]] = {}
+    internal: dict[str, int] = {}
 
     for path in sorted(root.glob("*.list")):
         rules, errors = parse_classical_domain_file(path, allow_single_label_suffix=True)
@@ -93,7 +104,7 @@ def domain_and_platform_audit(root: Path) -> tuple[dict, dict]:
                 if not capability_supports_domain_rule(cap.domain, r.kind, r.value): counts[r.kind] += 1
             if counts:
                 e = by_plat[plat]; e["affected_lists"] += 1; e["unsupported_rules"] += sum(counts.values())
-                for k, c in counts.items(): e["by_kind"][k] = e["by_kind"].get(k, 0) + c
+                for kind, c in counts.items(): e["by_kind"][kind] = e["by_kind"].get(kind, 0) + c
         compacted, removed = compact_domain_rules(rules)
         if removed: internal[path.stem] = removed
         keys = {(r.kind, r.value) for r in compacted}
@@ -117,17 +128,19 @@ def domain_and_platform_audit(root: Path) -> tuple[dict, dict]:
             cov.discard(left)
             for right in cov: covered_counts[(left, right)] += 1
 
+    containment_rows: list[dict[str, Any]] = [{
+        "additional_semantic_rules": cov - (ex := pairs.get((lft, rgt), 0) or pairs.get((rgt, lft), 0)),
+        "coverage_percent": round(cov * 100 / lists[lft], 2), "covered_rules": cov, "exact_rules": ex,
+        "left": lft, "left_rules": lists[lft], "right": rgt,
+    } for (lft, rgt), cov in covered_counts.items()]
     containments = sorted(
-        [{
-            "additional_semantic_rules": cov - (ex := pairs.get((l, r), 0) or pairs.get((r, l), 0)),
-            "coverage_percent": round(cov * 100 / lists[l], 2), "covered_rules": cov, "exact_rules": ex,
-            "left": l, "left_rules": lists[l], "right": r,
-        } for (l, r), cov in covered_counts.items()],
+        containment_rows,
         key=lambda x: (-x["coverage_percent"], -x["covered_rules"], -x["additional_semantic_rules"], x["left"], x["right"]),
     )
     ident_groups: dict[frozenset[tuple[str, str]], list[str]] = defaultdict(list)
     for name, keys in rules_by_list.items(): ident_groups[frozenset(keys)].append(name)
-    identical = sorted([{"lists": sorted(ns), "rules": len(ks)} for ks, ns in ident_groups.items() if len(ns) > 1], key=lambda x: (-x["rules"], x["lists"]))
+    identical_rows: list[dict[str, Any]] = [{"lists": sorted(ns), "rules": len(ks)} for ks, ns in ident_groups.items() if len(ns) > 1]
+    identical = sorted(identical_rows, key=lambda x: (-x["rules"], x["lists"]))
     return {
         "full_semantic_containment_pairs": sum(x["covered_rules"] == x["left_rules"] for x in containments),
         "identical_rule_sets": identical, "lists": len(lists), "rules": sum(lists.values()),
@@ -279,7 +292,7 @@ def main() -> int:
     args = p.parse_args()
     root = Path(args.canonical_root)
     dom, plat = domain_and_platform_audit(root / "domain")
-    result = {"schema_version": 2, "domain": dom, "ip": ip_audit(root / "ip"), "platform_conversion_losses": plat}
+    result: dict[str, Any] = {"schema_version": 2, "domain": dom, "ip": ip_audit(root / "ip"), "platform_conversion_losses": plat}
     out = Path(args.output); out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     if args.step_summary:

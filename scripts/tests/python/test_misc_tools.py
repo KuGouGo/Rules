@@ -43,6 +43,7 @@ class MiscToolsTest(unittest.TestCase):
 
             proc = subprocess.run(
                 [sys.executable, str(RENDER_README), "--platform", "surge", "--artifact-root", str(root), "--template", str(tpl), "--output", str(out)],
+                check=False,
                 capture_output=True,
                 text=True,
             )
@@ -58,6 +59,7 @@ class MiscToolsTest(unittest.TestCase):
             script = f"import os, pathlib, time; pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid())); time.sleep(30)"
             proc = subprocess.run(
                 [sys.executable, str(TIMEOUT_TOOL), "--timeout", "0.3", sys.executable, "-c", script],
+                check=False,
                 capture_output=True,
                 text=True,
             )
@@ -74,6 +76,7 @@ class MiscToolsTest(unittest.TestCase):
             bad.write_text(json.dumps({"domain": {}, "ip": {}}), encoding="utf-8")
             proc = subprocess.run(
                 [sys.executable, str(LINT_CONFIG), "--upstreams", str(bad), "--dump-upstreams-tsv"],
+                check=False,
                 capture_output=True,
                 text=True,
             )

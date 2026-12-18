@@ -5,7 +5,6 @@ import unittest
 from pathlib import Path
 
 import _paths
-
 from check_ip_cidr_validity import check_dir
 
 TOOL = _paths.TOOLS_DIR / "check_ip_cidr_validity.py"
@@ -75,6 +74,7 @@ class CheckIpCidrValidityTest(unittest.TestCase):
             )
             result = subprocess.run(
                 [sys.executable, str(TOOL), str(directory), "ip-valid"],
+                check=False,
                 capture_output=True,
                 text=True,
             )
@@ -90,6 +90,7 @@ class CheckIpCidrValidityTest(unittest.TestCase):
             )
             result = subprocess.run(
                 [sys.executable, str(TOOL), str(directory), "ip-valid"],
+                check=False,
                 capture_output=True,
                 text=True,
             )

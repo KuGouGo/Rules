@@ -13,6 +13,7 @@ SPEC = importlib.util.spec_from_file_location(
     "check_publish_regression",
     _paths.TOOLS_DIR / "check-publish-regression.py",
 )
+assert SPEC is not None and SPEC.loader is not None
 reg_mod = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(reg_mod)
 
@@ -135,6 +136,7 @@ class ArtifactStatsAndRegressionTest(unittest.TestCase):
             proc = subprocess.run(
                 [sys.executable, str(TOOL), "--repo", str(repo), "--artifacts", str(artifacts)],
                 env=env,
+                check=False,
                 capture_output=True,
                 text=True,
             )

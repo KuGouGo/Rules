@@ -27,6 +27,7 @@ class NormalizeManifestTest(unittest.TestCase):
                     "b.raw",
                     "b.cidr",
                 ],
+                check=False,
                 capture_output=True,
                 text=True,
             )
@@ -56,6 +57,7 @@ class NormalizeManifestTest(unittest.TestCase):
                     "text",
                     "a.raw",
                 ],
+                check=False,
                 capture_output=True,
                 text=True,
             )
