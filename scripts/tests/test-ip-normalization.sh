@@ -207,7 +207,7 @@ python3 "$ROOT/scripts/tools/normalize-ip-rules.py" \
   "$TMP_DIR/singbox.json"
 assert_file_content \
   "$TMP_DIR/singbox.json" \
-  '{"version":2,"rules":[{"ip_cidr":["192.168.1.0/24","2001:db8::/32"]}]}'
+  '{"version":5,"rules":[{"ip_cidr":["192.168.1.0/24","2001:db8::/32"]}]}'
 
 cat > "$TMP_DIR/iptoasn-v4.tsv" <<'TSV'
 167904256	167904511	15169	US	Google
@@ -499,7 +499,7 @@ assert_file_content \
   $'10.2.4.0/24\n2001:db8:30::/48'
 assert_file_content \
   "$TMP_DIR/render-bin/google.json" \
-  '{"version":2,"rules":[{"ip_cidr":["10.2.4.0/24","2001:db8:30::/48"]}]}'
+  '{"version":5,"rules":[{"ip_cidr":["10.2.4.0/24","2001:db8:30::/48"]}]}'
 
 # --- custom-dir ---
 mkdir -p "$TMP_DIR/custom-src"
@@ -538,7 +538,7 @@ assert_file_content \
   $'192.0.2.0/24\n2001:db8::/32'
 assert_file_content \
   "$TMP_DIR/custom-tmp/myip.json" \
-  '{"version":2,"rules":[{"ip_cidr":["192.0.2.0/24","2001:db8::/32"]}]}'
+  '{"version":5,"rules":[{"ip_cidr":["192.0.2.0/24","2001:db8::/32"]}]}'
 
 # --- google-ipranges-json & subtract ---
 cat > "$TMP_DIR/goog.json" <<'JSON'

@@ -170,7 +170,8 @@ render_ip_artifacts() {
     rm -rf "$IP_BUILD_TMP_DIR/binary-compile"
     mkdir -p "$IP_BUILD_TMP_DIR/binary-compile"
     render_args+=(--binary-input-dir "$IP_BUILD_TMP_DIR/binary-compile")
-    python3 "$ROOT_DIR/scripts/tools/normalize-ip-rules.py" "${render_args[@]}"
+    SINGBOX_RULE_SET_VERSION="$(detect_singbox_rule_set_source_version)" \
+      python3 "$ROOT_DIR/scripts/tools/normalize-ip-rules.py" "${render_args[@]}"
     assert_files_present "$IP_ARTIFACTS_DIR/surge" "$IP_ARTIFACTS_DIR/surge/*.list"
     assert_files_present "$IP_ARTIFACTS_DIR/quanx" "$IP_ARTIFACTS_DIR/quanx/*.list"
     assert_files_present "$IP_ARTIFACTS_DIR/egern" "$IP_ARTIFACTS_DIR/egern/*.yaml"

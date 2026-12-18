@@ -6,6 +6,7 @@ source "$ROOT/scripts/lib/common.sh"
 
 : "${SURGE_IP_APPEND_NO_RESOLVE:=1}"
 : "${RULES_COMPILE_JOBS:=}"
+SINGBOX_RULE_SET_SOURCE_VERSION_CACHE="${SINGBOX_RULE_SET_SOURCE_VERSION_CACHE:-}"
 
 is_positive_integer() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; [ "$1" -gt 0 ]; }
 
@@ -19,6 +20,15 @@ detect_compile_jobs() {
   cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 1)"
   if ! is_positive_integer "$cpus"; then cpus=1; fi
   printf '%s' "$cpus"
+}
+
+detect_singbox_rule_set_source_version() {
+  if [ -n "${SINGBOX_RULE_SET_VERSION:-}" ]; then printf '%s' "$SINGBOX_RULE_SET_VERSION"; return 0; fi
+  if [ -n "$SINGBOX_RULE_SET_SOURCE_VERSION_CACHE" ]; then printf '%s' "$SINGBOX_RULE_SET_SOURCE_VERSION_CACHE"; return 0; fi
+  local sb=""
+  sb="$(command -v sing-box 2>/dev/null || true)"
+  SINGBOX_RULE_SET_SOURCE_VERSION_CACHE="$(python3 "$ROOT/scripts/tools/common_utils.py" detect-singbox-version "$sb")"
+  printf '%s' "$SINGBOX_RULE_SET_SOURCE_VERSION_CACHE"
 }
 
 render_domain_rule_dir_to_text_platform_dirs() { python3 "$ROOT/scripts/tools/export-domain-rules.py" text-platform-dirs "$1" "$2" "$3" "$4"; }
@@ -62,7 +72,8 @@ build_domain_artifacts_from_rule_dir() {
   local rule_dir="$1" tmp_dir="$2" singbox_dir="$3" mihomo_dir="$4" json_file base jobs built=0 skipped=0
   ensure_sing_box
   rm -rf "$singbox_dir" "$mihomo_dir" "$tmp_dir"; mkdir -p "$singbox_dir" "$mihomo_dir" "$tmp_dir"
-  python3 "$ROOT/scripts/tools/export-domain-rules.py" binary-input-dir "$rule_dir" "$tmp_dir"
+  SINGBOX_RULE_SET_VERSION="$(detect_singbox_rule_set_source_version)" \
+    python3 "$ROOT/scripts/tools/export-domain-rules.py" binary-input-dir "$rule_dir" "$tmp_dir"
   jobs="$(detect_compile_jobs)"
   for json_file in "$tmp_dir"/*.json; do
     if [ ! -f "$json_file" ]; then continue; fi

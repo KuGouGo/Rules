@@ -8,7 +8,12 @@ import unittest
 from pathlib import Path
 
 import _paths
-from common_utils import atomic_write_text
+from common_utils import (
+    SINGBOX_RULE_SET_VERSION,
+    atomic_write_text,
+    detect_singbox_binary_rule_set_version,
+    singbox_rule_set_version,
+)
 
 RENDER_README = _paths.TOOLS_DIR / "render-branch-readme.py"
 TIMEOUT_TOOL = _paths.TOOLS_DIR / "run-with-timeout.py"
@@ -74,6 +79,46 @@ class MiscToolsTest(unittest.TestCase):
             )
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("validation failed", proc.stderr)
+
+    def test_singbox_rule_set_version_defaults_and_validates_env(self):
+        prev = os.environ.pop("SINGBOX_RULE_SET_VERSION", None)
+        try:
+            self.assertEqual(singbox_rule_set_version(), 5)
+            self.assertEqual(SINGBOX_RULE_SET_VERSION, 5)
+            os.environ["SINGBOX_RULE_SET_VERSION"] = ""
+            self.assertEqual(singbox_rule_set_version(), 5)
+            os.environ["SINGBOX_RULE_SET_VERSION"] = "6"
+            self.assertEqual(singbox_rule_set_version(), 6)
+            for bad in ("0", "-1", "abc"):
+                os.environ["SINGBOX_RULE_SET_VERSION"] = bad
+                with self.assertRaises(SystemExit):
+                    singbox_rule_set_version()
+        finally:
+            if prev is None:
+                os.environ.pop("SINGBOX_RULE_SET_VERSION", None)
+            else:
+                os.environ["SINGBOX_RULE_SET_VERSION"] = prev
+
+    def test_detect_singbox_binary_rule_set_version_probes_up_and_down(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for max_ver in (6, 4):
+                fake_bin = Path(tmp) / f"fake-sing-box-{max_ver}.py"
+                fake_bin.write_text(
+                    f"""#!{sys.executable}
+import json, pathlib, sys
+src = pathlib.Path(sys.argv[3])
+out = pathlib.Path(sys.argv[5])
+ver = json.loads(src.read_text(encoding="utf-8"))["version"]
+if 1 <= ver <= {max_ver}:
+    out.write_bytes(b"SRS")
+    raise SystemExit(0)
+print(f"unknown rule-set version: {{ver}}", file=sys.stderr)
+raise SystemExit(1)
+""",
+                    encoding="utf-8",
+                )
+                fake_bin.chmod(0o755)
+                self.assertEqual(detect_singbox_binary_rule_set_version(fake_bin), max_ver)
 
 
 if __name__ == "__main__":
