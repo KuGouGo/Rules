@@ -102,7 +102,7 @@ rule-providers:
 | `domain/proxy` | 境外常见网站与服务域名总集 | 代理 |
 | `domain/proxy@cn` | 境外服务设在国内的可直连域名（不含已在 `domain/cn` 中的条目） | 直连（置于 `domain/proxy` 之前） |
 | `domain/private` | 局域网、本机与路由器等内网域名 | 直连 |
-| `domain/fakeip-filter` | Fake-IP 跳过列表（局域网设备、系统时间同步、网络检测、游戏语音及本地登录回调域名）。mihomo（`fake-ip-filter` rule-provider）与 sing-box DNS 规则可直接订阅返回真实 IP；Surge 中 `RULE-SET` 仅作用于分流，跳过 Fake-IP 解析仍需在 `[General]` 中配置 `always-real-ip` | Fake-IP 过滤 / 直连 |
+| `domain/fakeip-filter` | Fake-IP 跳过列表（局域网设备、系统时间同步、网络检测、游戏语音及本地登录回调域名）。mihomo（`fake-ip-filter` rule-provider）与 sing-box DNS 规则可直接订阅返回真实 IP；Surge 中 `RULE-SET` 仅作用于分流，跳过 Fake-IP 解析仍需在 `[General]` 中配置 `always-real-ip`。注：Surge 与 Quantumult X 的通配符降级规则中 `*` 可跨点号匹配，会略微放宽单段正则范围（适用于 Fake-IP 过滤场景） | Fake-IP 过滤 / 直连 |
 | `ip/cn` | 中国大陆 IPv4 / IPv6 地址段。融合多源国内运营商路由并补齐云上贵州等大陆落地网段，同时排除中资云厂商海外机房 IP，避免香港、新加坡等境外节点误判为直连 | 直连 |
 | `ip/private` | 局域网、本机环回与保留内网 IP 地址段 | 直连 |
 
@@ -175,6 +175,34 @@ rule-providers:
 9. IP 规则与兜底：ip/telegram、ip/netflix、ip/facebook、ip/twitter、ip/google、ip/apple（按需）→ ip/cn（直连）→ 兜底策略
 ```
 
+## 开发
+
+### 环境要求
+
+- **Bash ≥ 5**（macOS 自带 Bash 3.2，请先 `brew install bash` 并确保其在 `PATH` 中位于 `/bin/bash` 之前）
+- **Python ≥ 3.11**
+- **Git ≥ 2.31**
+- **shellcheck**（本地可选，CI 中强制；macOS 可通过 `brew install shellcheck` 安装）
+
+### 常用命令
+
+```bash
+make lint                      # 运行 shell、Python、配置与自定义规则检查
+make test                      # 运行全部 shell 与 Python 单元测试
+make validate                  # 运行 lint + test
+make build-custom-rules        # 构建自定义规则（含二进制编译）
+make build-custom-rules-text   # 仅构建自定义文本规则，不下载二进制编译器
+make clean                     # 清理生成产物与临时目录
+```
+
+本地完整构建上游与自定义规则并校验产物：
+
+```bash
+./scripts/commands/sync-upstream.sh
+./scripts/commands/build-custom-rules.sh
+./scripts/commands/check-artifacts.sh
+```
+
 ## 许可与来源
 
-仓库代码、文档及自维护规则采用 [MIT License](LICENSE) 授权。第三方上游数据及其转换产物遵循各自原有许可，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+仓库代码、脚本、文档及自维护规则采用 [MIT License](LICENSE) 授权。生成的规则数据遵循各上游数据源的原有许可协议（其中 `ip/cn` 包含 CC BY-SA 4.0 数据，二次分发时须署名并以相同协议共享），完整来源与许可清单见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

@@ -9,10 +9,10 @@
 | 规则类别 | 上游来源 | 说明与许可 |
 | --- | --- | --- |
 | 域名规则 (`domain/*`) | [v2fly/domain-list-community](https://github.com/v2fly/domain-list-community) | 社区维护的域名分流规则库（MIT License） |
-| 中国大陆 IP (`ip/cn`) | [Clang.CN](https://ispip.clang.cn/) | [中国 IPv4/IPv6 合并列表](https://ispip.clang.cn/all_cn_ipv46.txt)与 [APNIC 分配基线](https://ispip.clang.cn/all_cn_ipv46_apnic.txt) |
+| 中国大陆 IP (`ip/cn`) | [Clang.CN](https://ispip.clang.cn/) | [中国 IPv4/IPv6 合并列表](https://ispip.clang.cn/all_cn_ipv46.txt)与 [APNIC 分配基线](https://ispip.clang.cn/all_cn_ipv46_apnic.txt)（未找到许可声明） |
 | 中国大陆 IP (`ip/cn`) | [gaoyifan/china-operator-ip](https://github.com/gaoyifan/china-operator-ip) | 每日更新的中国运营商 IP 段（MIT License） |
 | 中国大陆 IP (`ip/cn`) | [misakaio/chnroutes2](https://github.com/misakaio/chnroutes2) | 中国大陆路由 IP 段（CC-BY-SA-4.0） |
-| 中国大陆 IP (`ip/cn`) | [metowolf/iplist](https://github.com/metowolf/iplist) | 中国内地 IPv4 补充列表（`data/special/china.txt`） |
+| 中国大陆 IP (`ip/cn`) | [metowolf/iplist](https://github.com/metowolf/iplist) | 中国内地 IPv4 补充列表（`data/special/china.txt`，未找到许可声明） |
 | 中国大陆 IP (`ip/cn`) | [ipverse/country-ip-blocks](https://github.com/ipverse/country-ip-blocks) | 中国 IPv6 聚合列表（`country/cn/ipv6-aggregated.txt`，CC0-1.0） |
 | Google 服务 IP (`ip/google`) | [Google Official IP Ranges](https://support.google.com/a/answer/10026322) | Google 官方公开网段（`goog.json` 剔除 GCP 客户段 `cloud.json`） |
 | 服务 IP 与出海云过滤 (`ip/apple`、`ip/facebook`、`ip/netflix`、`ip/twitter`、`ip/cn`) | [iptoasn.com](https://iptoasn.com/) | IP 与 ASN 归属数据库（PDDL v1.0） |

@@ -28,7 +28,7 @@ from platform_capabilities import Capability, load_platform_capabilities
 ROOT = Path(__file__).resolve().parents[2]
 REGIONAL_ATTRS, ALWAYS_PUBLISHED = ("!cn", "cn"), {"cn", "private"}
 PRESERVE_UNWANTED_LISTS = frozenset({"category-httpdns-cn"})
-PLATFORMS = load_platform_capabilities(ROOT / "config" / "domain-platform-capabilities.json").platforms
+PLATFORMS = load_platform_capabilities(ROOT / "config" / "platform-capabilities.json").platforms
 EGERN_MAP = PLATFORMS["egern"].domain.rule_mappings
 SINGBOX_MAP, MIHOMO_MAP = PLATFORMS["sing-box"].domain.rule_mappings, PLATFORMS["mihomo"].domain.rule_mappings
 

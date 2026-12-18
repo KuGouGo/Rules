@@ -339,7 +339,7 @@ assert_lint_fails_with \
   "upstreams.asn_groups: unsupported groups: ['unused-group']" \
   --upstreams "$TMP_DIR/upstreams.unused.json"
 
-cp config/domain-platform-capabilities.json "$TMP_DIR/capabilities.invalid.json"
+cp config/platform-capabilities.json "$TMP_DIR/capabilities.invalid.json"
 python3 - <<'PY' "$TMP_DIR/capabilities.invalid.json"
 import json
 import sys
@@ -353,7 +353,7 @@ PY
 assert_lint_fails_with \
   "invalid-capability" \
   "platforms.surge.domain must classify every declared domain kind" \
-  --domain-platform-capabilities "$TMP_DIR/capabilities.invalid.json"
+  --platform-capabilities "$TMP_DIR/capabilities.invalid.json"
 
 python3 - <<'PY'
 import json

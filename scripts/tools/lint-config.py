@@ -214,7 +214,7 @@ def dump_ip_artifacts(path: Path, *, allow_file_urls: bool = False) -> None:
 def main() -> int:
     p = argparse.ArgumentParser(description="Validate repository config files.")
     p.add_argument("--upstreams", default=str(ROOT / "config" / "upstreams.json"))
-    p.add_argument("--domain-platform-capabilities", default=str(ROOT / "config" / "domain-platform-capabilities.json"))
+    p.add_argument("--platform-capabilities", default=str(ROOT / "config" / "platform-capabilities.json"))
     p.add_argument("--domain-publish-policy", default=str(ROOT / "config" / "domain-publish-policy.json"))
     p.add_argument("--dump-upstreams-tsv", action="store_true")
     p.add_argument("--dump-ip-artifacts", action="store_true")
@@ -238,9 +238,9 @@ def main() -> int:
     rep = Reporter()
     validate_upstreams(_load_obj(Path(args.upstreams), rep), rep, allow_file_urls=allow_file_urls)
     try:
-        load_platform_capabilities(Path(args.domain_platform_capabilities))
+        load_platform_capabilities(Path(args.platform_capabilities))
     except (OSError, ValueError, json.JSONDecodeError) as exc:
-        rep.error("domain_platform_capabilities", str(exc))
+        rep.error("platform_capabilities", str(exc))
     validate_domain_publish_policy(_load_obj(Path(args.domain_publish_policy), rep), rep)
     if not rep.ok:
         rep.emit()
