@@ -48,9 +48,23 @@ def latest_release(repo: str) -> str:
 def latest_tag_in_major(repo: str, major: int) -> tuple[str, str]:
     out = subprocess.run(["git", "ls-remote", "--tags", f"https://github.com/{repo}"], capture_output=True, text=True, check=True).stdout
     rx = re.compile(rf"v{major}\.\d+\.\d+")
-    versions = [(ref.removeprefix("refs/tags/"), sha) for sha, ref in (ln.split("\t") for ln in out.splitlines()) if rx.fullmatch(ref.removeprefix("refs/tags/"))]
-    if not versions: raise RuntimeError(f"{repo} has no v{major}.*.* tags")
-    return max(versions, key=lambda item: [int(x) for x in item[0][1:].split(".")])
+    tags: dict[str, str] = {}
+    for ln in out.splitlines():
+        if "\t" not in ln:
+            continue
+        sha, ref = ln.split("\t", 1)
+        if not ref.startswith("refs/tags/"):
+            continue
+        tag = ref.removeprefix("refs/tags/")
+        peeled = tag.endswith("^{}")
+        if peeled:
+            tag = tag[:-3]
+        if not rx.fullmatch(tag):
+            continue
+        if peeled or tag not in tags:
+            tags[tag] = sha
+    if not tags: raise RuntimeError(f"{repo} has no v{major}.*.* tags")
+    return max(tags.items(), key=lambda item: [int(x) for x in item[0][1:].split(".")])
 
 
 def update_compilers(resolved: dict[str, str] | None = None, digests: dict[str, dict[str, str]] | None = None) -> list[str]:
@@ -85,9 +99,17 @@ def update_compilers(resolved: dict[str, str] | None = None, digests: dict[str, 
 
 def update_actions(resolved: dict[str, tuple[str, str]] | None = None, skip_workflow_files: set[Path] | None = None) -> list[str]:
     if resolved is None: resolved = {r: latest_tag_in_major(r, m) for r, m in TRACKED_ACTIONS.items()}
+    unpinned_rx = re.compile(r"uses:\s*([^\s@#]+)@([^\s#]+)")
+    sha_rx = re.compile(r"^[0-9a-f]{40}$")
     planned: list[tuple[Path, str, list[str]]] = []
     for path in ACTION_FILES:
         src, notes = path.read_text(encoding="utf-8"), []
+        for m in unpinned_rx.finditer(src):
+            action_ref, version_ref = m.group(1), m.group(2)
+            if action_ref.startswith(("./", "docker://")):
+                continue
+            if not sha_rx.fullmatch(version_ref):
+                print(f"warning: unpinned action reference in {path}: {m.group(0)}", file=sys.stderr)
         for repo, (tag, sha) in resolved.items():
             rx, hit = re.compile(rf"uses: {re.escape(repo)}@([0-9a-f]{{40}})( # v[0-9.]+)?"), False
 

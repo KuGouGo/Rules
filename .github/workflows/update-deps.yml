@@ -5,11 +5,6 @@ on:
     - cron: '17 4 * * 1'
   workflow_dispatch:
 
-permissions:
-  contents: write
-  pull-requests: write
-  actions: write
-
 concurrency:
   group: update-deps
   cancel-in-progress: false
@@ -17,14 +12,15 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          persist-credentials: true
-          token: ${{ secrets.RULES_AUTOMATION_TOKEN || secrets.GITHUB_TOKEN }}
+          persist-credentials: false
       - name: Set up Python
         uses: ./.github/actions/setup-python
       - name: Detect and apply updates
@@ -58,6 +54,7 @@ jobs:
           # Suppress the duplicate pull_request Sync Rules run; validation runs
           # via the explicit workflow_dispatch below, which ignores [skip ci].
           git diff --cached --quiet || git commit -m 'chore: bump compilers and actions' -m '[skip ci]'
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
 
           # The 2026-10-12 and 2026-10-19 runs passed validation, then died here:
           # GITHUB_TOKEN can have contents:write and still be refused when the commit
@@ -92,12 +89,18 @@ jobs:
             echo "::error::Could not dispatch Sync Rules. The job token needs actions:write; the default GITHUB_TOKEN also cannot trigger another workflow, so RULES_AUTOMATION_TOKEN must be a PAT." >&2
             exit 1
           fi
+          if git diff --name-only origin/main..HEAD | grep -qx 'scripts/lib/common.sh'; then
+            echo "COMPILER_CHANGED=true" >> "$GITHUB_ENV"
+          else
+            echo "COMPILER_CHANGED=false" >> "$GITHUB_ENV"
+          fi
           echo "VALIDATION_SHA=$SHA" >> "$GITHUB_ENV"
           echo "Validation dispatched for $SHA"
       - name: Wait for validation and merge
         if: steps.changed.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.RULES_AUTOMATION_TOKEN || secrets.GITHUB_TOKEN }}
+          HAS_PAT: ${{ secrets.RULES_AUTOMATION_TOKEN != '' }}
         run: |
           set -euo pipefail
           for attempt in $(seq 1 60); do
@@ -107,12 +110,19 @@ jobs:
             if [ -n "$run_id" ]; then
               echo "watching validation run $run_id"
               gh run watch "$run_id" --exit-status
-              if ! gh pr merge automation/dependency-updates --squash --delete-branch --body ''; then
+              if [ "${COMPILER_CHANGED:-false}" = "true" ]; then
+                gh pr comment automation/dependency-updates --body 'compiler bump requires manual review' || true
+                echo '::notice::compiler bump requires manual review'
+                exit 0
+              fi
+              if ! gh pr merge automation/dependency-updates --squash --delete-branch --match-head-commit "$VALIDATION_SHA" --body ''; then
                 echo "::error::Validation passed but the pull request was not merged. Enable Settings → Actions → General → Allow GitHub Actions to create and approve pull requests, and allow this workflow to bypass branch protection if main is protected." >&2
                 gh pr view automation/dependency-updates --json url,mergeStateStatus,reviewDecision,statusCheckRollup >&2 || true
                 exit 1
               fi
-              gh workflow run 'Sync Rules' --ref main -f ref=main -f publish=true
+              if [ "${HAS_PAT:-false}" != "true" ]; then
+                gh workflow run 'Sync Rules' --ref main -f ref=main -f publish=true
+              fi
               exit 0
             fi
             echo "waiting for validation run (attempt $attempt/60)"

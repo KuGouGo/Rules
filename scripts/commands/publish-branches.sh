@@ -81,14 +81,18 @@ publish_queued_refs() {
   if [ "$PUBLISH_COHORT_CHANGED" -eq 0 ]; then echo "all publish branches unchanged, skip push"; return 0; fi
   if [ ! -s "$PUBLISH_QUEUE_FILE" ]; then echo "publish cohort changed but no refs were prepared" >&2; return 1; fi
 
-  local remote_url branch commit remote_commit expected
-  local -a refspecs=() leases=() names=()
+  local remote_url branch commit remote_commit expected b64
+  local -a refspecs=() leases=() names=() git_auth_args=()
   remote_url="$(git -C "$ROOT" remote get-url origin)"
   git remote add origin "$remote_url"
   if [[ "$remote_url" == https://github.com/* ]] && [ -n "${GITHUB_TOKEN:-}" ]; then
-    git config "http.${remote_url}/.extraheader" "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+    b64="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+    if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+      echo "::add-mask::$b64"
+    fi
+    git_auth_args=(-c "http.${remote_url}/.extraheader=AUTHORIZATION: basic ${b64}")
   fi
-  git ls-remote --exit-code origin HEAD >/dev/null
+  git "${git_auth_args[@]}" ls-remote --exit-code origin HEAD >/dev/null
 
   while IFS=$'\t' read -r branch commit remote_commit; do
     if [ -z "$branch" ]; then continue; fi
@@ -102,13 +106,20 @@ publish_queued_refs() {
     case " ${names[*]} " in *" $expected "*) ;; *) echo "publish cohort missing branch: $expected" >&2; return 1 ;; esac
   done
   echo "publishing branches atomically: ${names[*]}"
-  git push --atomic "${leases[@]}" origin "${refspecs[@]}"
+  git "${git_auth_args[@]}" push --atomic "${leases[@]}" origin "${refspecs[@]}"
+}
+
+cleanup() {
+  if [ -n "${PUBLISH_TMPDIR:-}" ]; then
+    rm -rf "$PUBLISH_TMPDIR"
+  fi
 }
 
 PUBLISH_TMPDIR="$(mktemp -d)"
 PUBLISH_QUEUE_FILE="$PUBLISH_TMPDIR/publish-queue.tsv"
 PUBLISH_COHORT_CHANGED=0
-trap 'if [ -n "$PUBLISH_TMPDIR" ]; then rm -rf "$PUBLISH_TMPDIR"; fi' EXIT HUP INT TERM
+trap cleanup EXIT
+trap 'exit 130' HUP INT TERM
 
 mkdir -p "$PUBLISH_TMPDIR/worktree"
 cd "$PUBLISH_TMPDIR/worktree"
@@ -127,6 +138,14 @@ current_main_sha="$(git -C "$ROOT" rev-parse --verify 'origin/main^{commit}')"
 if [ "$SOURCE_SHA" != "$current_main_sha" ]; then
   echo "refusing stale publication: source=${SOURCE_SHA}, current main=${current_main_sha}" >&2
   exit 1
+fi
+
+if [ -f "$ARTIFACT_ROOT/SOURCE_SHA" ]; then
+  recorded_source_sha="$(tr -d '[:space:]' < "$ARTIFACT_ROOT/SOURCE_SHA")"
+  if [ "$recorded_source_sha" != "$SOURCE_SHA" ]; then
+    echo "refusing mismatched artifact SOURCE_SHA: recorded=${recorded_source_sha}, expected=${SOURCE_SHA}" >&2
+    exit 1
+  fi
 fi
 
 declare -A PUBLISH_BRANCH PUBLISH_DOMAIN_EXTENSION PUBLISH_IP_EXTENSION

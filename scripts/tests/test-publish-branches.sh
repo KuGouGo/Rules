@@ -92,6 +92,8 @@ git -C "$REPO" init -q
 git -C "$REPO" remote add origin "$REMOTE"
 git -C "$REPO" fetch origin '+refs/heads/*:refs/remotes/origin/*' >/dev/null 2>&1
 
+printf '%s\n' "$SOURCE_SHA" > "$REPO/.output/SOURCE_SHA"
+
 PUBLISH_DRY_RUN=1 ARTIFACT_SOURCE_SHA="$SOURCE_SHA" \
   "$REPO/scripts/commands/publish-branches.sh" >"$TMP_DIR/dry-run.log" 2>&1 || {
     echo "test failed: publish dry-run failed" >&2
@@ -192,5 +194,45 @@ if ARTIFACT_SOURCE_SHA="$SOURCE_SHA" \
   exit 1
 fi
 grep -F 'no supported artifacts found in domain/sing-box' "$TMP_DIR/missing.log" >/dev/null
+printf 'srs-domain\n' > "$REPO/.output/domain/sing-box/test.srs"
+
+printf 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n' > "$REPO/.output/SOURCE_SHA"
+if ARTIFACT_SOURCE_SHA="$SOURCE_SHA" \
+  "$REPO/scripts/commands/publish-branches.sh" >"$TMP_DIR/mismatch-sha.log" 2>&1; then
+  echo "test failed: publish accepted mismatched .output/SOURCE_SHA" >&2
+  exit 1
+fi
+grep -F 'refusing mismatched artifact SOURCE_SHA' "$TMP_DIR/mismatch-sha.log" >/dev/null
+printf '%s\n' "$SOURCE_SHA" > "$REPO/.output/SOURCE_SHA"
+
+# Verify auth extraheader is passed transiently via -c and never persisted in .git/config
+FAKE_BIN="$TMP_DIR/fake-bin"
+mkdir -p "$FAKE_BIN"
+REAL_GIT="$(command -v git)"
+cat > "$FAKE_BIN/git" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "-C" ] && [ "\${3:-}" = "remote" ] && [ "\${4:-}" = "get-url" ]; then
+  printf 'https://github.com/example/rules.git\n'
+  exit 0
+fi
+for arg in "\$@"; do
+  if [ "\$arg" = "ls-remote" ] || [ "\$arg" = "push" ]; then
+    if [ -f .git/config ] && grep -qi 'extraheader' .git/config; then
+      echo "found extraheader persisted in .git/config" >&2
+      exit 99
+    fi
+    exit 0
+  fi
+done
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$FAKE_BIN/git"
+printf 'DOMAIN-SUFFIX,auth-check.example\n' >> "$REPO/.output/domain/surge/test.list"
+PATH="$FAKE_BIN:$PATH" GITHUB_TOKEN="test-secret-token" ARTIFACT_SOURCE_SHA="$SOURCE_SHA" \
+  "$REPO/scripts/commands/publish-branches.sh" >"$TMP_DIR/auth-check.log" 2>&1 || {
+    echo "test failed: auth header check failed" >&2
+    cat "$TMP_DIR/auth-check.log" >&2
+    exit 1
+  }
 
 echo "publish branches tests passed"

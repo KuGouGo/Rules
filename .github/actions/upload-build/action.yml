@@ -9,5 +9,5 @@ runs:
       with:
         name: rules-output
         path: .output
-        retention-days: 1
+        retention-days: 3
         include-hidden-files: true

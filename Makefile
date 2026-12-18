@@ -23,7 +23,7 @@ check-runtime:
 lint: check-runtime lint-shell lint-python lint-config lint-rules
 
 lint-shell:
-	bash -n $(SHELL_SCRIPTS)
+	@for f in $(SHELL_SCRIPTS); do bash -n "$$f" || exit 1; done
 	@failed=0; \
 	for script in scripts/commands/*.sh scripts/tests/*.sh; do \
 		if [ ! -x "$$script" ]; then \

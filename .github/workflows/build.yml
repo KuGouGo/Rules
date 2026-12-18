@@ -32,14 +32,19 @@ on:
         description: 'Publish generated artifacts'
         required: false
         type: boolean
-        default: true
+        default: false
+      allow_regression:
+        description: 'Allow artifact count regressions or removed files during publish'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: sync-rules-${{ github.event.pull_request.number || inputs.ref || github.ref }}
-  cancel-in-progress: false
+  group: sync-rules-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || ((github.event_name == 'workflow_dispatch' && !inputs.publish) && format('dispatch-{0}', inputs.ref) || 'publish') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   validate:
@@ -47,6 +52,8 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+    outputs:
+      sha: ${{ steps.src.outputs.sha }}
     steps:
       - name: Checkout
         # A local action cannot do the first checkout: the repository is not
@@ -56,6 +63,9 @@ jobs:
           ref: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 1
           persist-credentials: false
+      - name: Record source SHA
+        id: src
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Set up Python and tool cache
         uses: ./.github/actions/setup-tools
       - name: Validate repository
@@ -66,19 +76,42 @@ jobs:
           ./scripts/commands/build-custom-rules.sh
           python3 scripts/tools/audit-rule-overlaps.py .output/.canonical --output .output/overlap-report.json --fail-internal --step-summary "$GITHUB_STEP_SUMMARY"
           ./scripts/commands/check-artifacts.sh
+          git rev-parse HEAD > .output/SOURCE_SHA
       - name: Upload build artifacts
         if: >-
           (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
           github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && inputs.publish)
+          (github.event_name == 'workflow_dispatch' && inputs.publish && (inputs.ref == 'main' || inputs.ref == 'refs/heads/main'))
         uses: ./.github/actions/upload-build
+
+  test-macos:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Set up Python
+        uses: ./.github/actions/setup-python
+      - name: Install Bash and shellcheck
+        run: |
+          brew install bash shellcheck
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+      - name: Validate repository
+        run: REQUIRE_SHELLCHECK=1 make validate
 
   publish:
     needs: validate
     if: >-
       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch' && inputs.publish)
+      (github.event_name == 'workflow_dispatch' && inputs.publish && (inputs.ref == 'main' || inputs.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -87,7 +120,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.validate.outputs.sha }}
           fetch-depth: 1
           persist-credentials: false
       - name: Set up Python
@@ -96,8 +129,7 @@ jobs:
         uses: ./.github/actions/download-build
       - name: Publish client branches
         env:
-          GITHUB_TOKEN: ${{ secrets.RULES_AUTOMATION_TOKEN || secrets.GITHUB_TOKEN }}
-        run: |
-          ARTIFACT_SOURCE_SHA="$(git rev-parse HEAD)"
-          export ARTIFACT_SOURCE_SHA
-          ./scripts/commands/publish-branches.sh
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACT_SOURCE_SHA: ${{ needs.validate.outputs.sha }}
+          RULES_ALLOW_REGRESSION: ${{ inputs.allow_regression && '1' || '0' }}
+        run: ./scripts/commands/publish-branches.sh

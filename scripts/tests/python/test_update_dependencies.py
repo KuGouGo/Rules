@@ -264,6 +264,37 @@ class UpdateDependenciesTests(unittest.TestCase):
                 updater._RELEASE_ASSETS["SagerNet/sing-box"],
             )
 
+    def test_latest_tag_in_major_prefers_peeled_commit_sha(self):
+        ls_remote_output = (
+            f"{'1' * 40}\trefs/tags/v7.0.0\n"
+            f"{'2' * 40}\trefs/tags/v7.0.1\n"
+            f"{'3' * 40}\trefs/tags/v7.0.1^{{}}\n"
+            f"{'4' * 40}\trefs/tags/v6.9.9\n"
+        )
+        fake_proc = mock.Mock(stdout=ls_remote_output)
+        with mock.patch.object(updater.subprocess, "run", return_value=fake_proc):
+            tag, sha = updater.latest_tag_in_major("actions/checkout", 7)
+        self.assertEqual("v7.0.1", tag)
+        self.assertEqual("3" * 40, sha)
+
+    def test_update_actions_warns_on_unpinned_uses(self):
+        with tempfile.TemporaryDirectory() as temp:
+            workflow = Path(temp) / "build.yml"
+            workflow.write_text(
+                "uses: actions/checkout@v7\n"
+                "uses: ./.github/actions/setup-tools\n",
+                encoding="utf-8",
+            )
+            stderr = io.StringIO()
+            with mock.patch.object(updater, "ACTION_FILES", [workflow]), \
+                mock.patch.object(updater, "TRACKED_ACTIONS", {}), \
+                mock.patch("sys.stderr", stderr):
+                changed = updater.update_actions(resolved={})
+            self.assertEqual([], changed)
+            self.assertIn("unpinned action reference", stderr.getvalue())
+            self.assertIn("actions/checkout@v7", stderr.getvalue())
+            self.assertNotIn("setup-tools", stderr.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
