@@ -183,7 +183,7 @@ rule-providers:
 - **Python ≥ 3.11**
 - **Git ≥ 2.31**
 - **shellcheck**（本地可选，CI 中强制；macOS 可通过 `brew install shellcheck` 安装）
-- **ruff / mypy**（本地可选，CI 中强制；`make dev-tools` 会按 `requirements-dev.txt` 的固定版本安装到 `.venv`）
+- **ruff / mypy**（本地可选，CI 中强制；`make dev-tools` 会按 `pyproject.toml` 中 `dev` 依赖组的固定版本安装到 `.venv`）
 
 ### 常用命令
 

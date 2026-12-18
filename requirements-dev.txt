@@ -1,3 +1,0 @@
-# Pinned developer lint tools. Install with `make dev-tools`; CI installs the same versions.
-ruff==0.17.8
-mypy==2.5.0

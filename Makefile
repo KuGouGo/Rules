@@ -24,7 +24,8 @@ check-runtime:
 
 dev-tools:
 	python3 -m venv .venv
-	.venv/bin/python -m pip install -q -r requirements-dev.txt
+	.venv/bin/python -m pip install -q --upgrade 'pip>=25.1'
+	.venv/bin/python -m pip install -q --group dev
 
 lint: check-runtime lint-shell lint-python lint-python-static lint-config lint-rules
 

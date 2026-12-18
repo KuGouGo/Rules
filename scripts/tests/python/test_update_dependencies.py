@@ -21,17 +21,17 @@ class UpdateDependenciesTests(unittest.TestCase):
     def test_update_dev_tools_bumps_pinned_versions(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            req = root / "requirements-dev.txt"
-            req.write_text("# pinned\nruff==0.1.0\nmypy==1.0.0\n", encoding="utf-8")
+            req = root / "pyproject.toml"
+            req.write_text('[dependency-groups]\ndev = [\n  "ruff==0.1.0",\n  "mypy==1.0.0",\n]\n', encoding="utf-8")
             with mock.patch.object(updater, "ROOT", root):
                 changed = updater.update_dev_tools({"ruff": "0.2.0", "mypy": "1.0.0"})
             self.assertEqual(changed, ["dev-tool ruff 0.1.0 -> 0.2.0"])
-            self.assertEqual(req.read_text(encoding="utf-8"), "# pinned\nruff==0.2.0\nmypy==1.0.0\n")
+            self.assertEqual(req.read_text(encoding="utf-8"), '[dependency-groups]\ndev = [\n  "ruff==0.2.0",\n  "mypy==1.0.0",\n]\n')
 
     def test_update_dev_tools_requires_pinned_lines(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            (root / "requirements-dev.txt").write_text("ruff==0.1.0\n", encoding="utf-8")
+            (root / "pyproject.toml").write_text('dev = ["ruff==0.1.0"]\n', encoding="utf-8")
             with mock.patch.object(updater, "ROOT", root), self.assertRaisesRegex(RuntimeError, "mypy"):
                 updater.update_dev_tools({"ruff": "0.1.0", "mypy": "1.0.0"})
     def test_action_lookup_failure_keeps_files_unwritten(self):

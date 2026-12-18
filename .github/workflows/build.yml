@@ -8,22 +8,18 @@ on:
       - '.github/actions/**'
       - 'Makefile'
       - 'pyproject.toml'
-      - 'requirements-dev.txt'
       - 'config/**'
       - 'scripts/**'
       - 'sources/custom/**'
-      - 'templates/**'
   pull_request:
     paths:
       - '.github/workflows/**'
       - '.github/actions/**'
       - 'Makefile'
       - 'pyproject.toml'
-      - 'requirements-dev.txt'
       - 'config/**'
       - 'scripts/**'
       - 'sources/custom/**'
-      - 'templates/**'
   schedule:
     - cron: '23 8 * * *'
   workflow_dispatch:
@@ -97,7 +93,7 @@ jobs:
           fi
       - name: Install pinned Python lint tools
         if: steps.precheck.outputs.skip != 'true'
-        run: python3 -m pip install --disable-pip-version-check -q -r requirements-dev.txt
+        run: python3 -m pip install --disable-pip-version-check -q --upgrade 'pip>=25.1' && python3 -m pip install --disable-pip-version-check -q --group dev
       - name: Validate repository
         if: steps.precheck.outputs.skip != 'true'
         run: REQUIRE_SHELLCHECK=1 REQUIRE_PYTHON_LINT=1 make validate
@@ -138,7 +134,7 @@ jobs:
           brew install bash shellcheck
           echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
       - name: Install pinned Python lint tools
-        run: python3 -m pip install --disable-pip-version-check -q -r requirements-dev.txt
+        run: python3 -m pip install --disable-pip-version-check -q --upgrade 'pip>=25.1' && python3 -m pip install --disable-pip-version-check -q --group dev
       - name: Validate repository
         run: REQUIRE_SHELLCHECK=1 REQUIRE_PYTHON_LINT=1 make validate
 

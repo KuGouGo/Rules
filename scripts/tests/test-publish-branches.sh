@@ -11,13 +11,9 @@ REMOTE="$TMP_DIR/remote.git"
 REPO="$TMP_DIR/repo"
 SEED="$TMP_DIR/seed"
 BRANCHES=(surge quanx egern sing-box mihomo)
-TEMPLATE_DIR="$ROOT/templates/branch-readmes"
+TEMPLATE_DIR="$ROOT/config/branch-readmes"
 published_tree_description="分支里只有 \`README.md\`、\`domain/\` 和 \`ip/\`"
 
-grep -Fq -- "- 'templates/**'" "$ROOT/.github/workflows/build.yml" || {
-  echo "test failed: build workflow push.paths must include templates/**" >&2
-  exit 1
-}
 
 for branch in "${BRANCHES[@]}"; do
   template="$TEMPLATE_DIR/$branch.md"
@@ -65,7 +61,7 @@ git --git-dir="$REMOTE" symbolic-ref HEAD refs/heads/main
 SOURCE_SHA="$(git -C "$SEED" rev-parse HEAD)"
 
 mkdir -p "$REPO"
-cp -R scripts templates config "$REPO/"
+cp -R scripts config "$REPO/"
 mkdir -p \
   "$REPO/.output/domain/surge" "$REPO/.output/ip/surge" \
   "$REPO/.output/domain/quanx" "$REPO/.output/ip/quanx" \

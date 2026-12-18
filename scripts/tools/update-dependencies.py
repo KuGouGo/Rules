@@ -38,7 +38,7 @@ TRACKED_ACTIONS: dict[str, int | None] = {
     "actions/download-artifact": None,
 }
 ALLOW_WORKFLOW_UPDATES_ENV = "RULES_ALLOW_WORKFLOW_UPDATES"
-DEV_REQUIREMENTS = "requirements-dev.txt"
+DEV_REQUIREMENTS = "pyproject.toml"
 DEV_TOOLS = ("ruff", "mypy")
 
 
@@ -160,8 +160,8 @@ def update_dev_tools(resolved: dict[str, str] | None = None) -> list[str]:
     if resolved is None: resolved = {name: latest_pypi_version(name) for name in DEV_TOOLS}
     src, changed = path.read_text(encoding="utf-8"), []
     for name in DEV_TOOLS:
-        m = re.search(rf"^{re.escape(name)}==(\S+)$", src, re.M)
-        if not m: raise RuntimeError(f"{path} is missing a pinned {name}==<version> line")
+        m = re.search(rf'"{re.escape(name)}==([^"\s]+)"', src)
+        if not m: raise RuntimeError(f"{path} is missing a pinned \"{name}==<version>\" dev dependency")
         latest = resolved[name]
         if m.group(1) != latest:
             src = src[:m.start(1)] + latest + src[m.end(1):]

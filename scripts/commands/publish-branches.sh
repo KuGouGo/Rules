@@ -51,7 +51,7 @@ assert_branch_layout() {
 
 prepare_branch() {
   local branch="$1" domain_dir="$2" ip_dir="$3" dom_ext="$4" ip_ext="$5"
-  local template="$ROOT/templates/branch-readmes/${branch}.md" local_tree remote_tree remote_commit remote_message commit
+  local template="$ROOT/config/branch-readmes/${branch}.md" local_tree remote_tree remote_commit remote_message commit
   if [ ! -f "$template" ]; then echo "missing publish README template: $template" >&2; exit 1; fi
 
   git checkout --orphan "$branch" >/dev/null 2>&1

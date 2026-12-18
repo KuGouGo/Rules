@@ -1,5 +1,13 @@
 # Tool configuration only; this repository is not a Python package.
 
+# Pinned developer lint tools: `make dev-tools` locally, `pip install --group dev` in CI.
+# scripts/tools/update-dependencies.py bumps these pins automatically.
+[dependency-groups]
+dev = [
+  "ruff==0.17.8",
+  "mypy==2.5.0",
+]
+
 [tool.ruff]
 target-version = "py311"
 line-length = 200
