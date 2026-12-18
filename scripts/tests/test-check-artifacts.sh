@@ -205,9 +205,8 @@ fi
 grep -Fq "IP parity guard failed for cloudflare: CIDR counts differ (surge=2 quanx=2 egern=1)" "$TMP_DIR/parity-bad.stderr"
 
 CUSTOM_WS="$TMP_DIR/custom-ws"
-mkdir -p "$CUSTOM_WS/sources"
-cp -R "$ROOT/scripts" "$ROOT/config" "$CUSTOM_WS/"
-cp -R "$ROOT/sources/custom" "$CUSTOM_WS/sources/custom"
+mkdir -p "$CUSTOM_WS"
+cp -R "$ROOT/scripts" "$ROOT/config" "$ROOT/rules" "$CUSTOM_WS/"
 OUT_WS="$CUSTOM_WS/.output"
 mkdir -p \
   "$OUT_WS/domain/surge" "$OUT_WS/domain/quanx" "$OUT_WS/domain/egern" "$OUT_WS/domain/sing-box" "$OUT_WS/domain/mihomo" \
@@ -229,7 +228,7 @@ printf 'IP-CIDR,1.1.1.0/24\n' > "$OUT_WS/.canonical/ip/cloudflare.list"
 printf '["ip/cloudflare"]\n' > "$OUT_WS/custom-lists.json"
 
 RULES_BUILD_CUSTOM_TEXT_ONLY=1 "$CUSTOM_WS/scripts/commands/build-custom-rules.sh" >/dev/null
-rm -f "$CUSTOM_WS/sources/custom/ip/cloudflare.list"
+rm -f "$CUSTOM_WS/rules/ip/cloudflare.list"
 RULES_BUILD_CUSTOM_TEXT_ONLY=1 "$CUSTOM_WS/scripts/commands/build-custom-rules.sh" >/dev/null
 
 if [ ! -f "$OUT_WS/domain/surge/cloudflare.list" ] || [ ! -f "$OUT_WS/.canonical/domain/cloudflare.list" ]; then
@@ -261,7 +260,7 @@ assert "ip/private" in entries and "domain/fakeip-filter" in entries, entries
 PY
 
 printf '["cloudflare"]\n' > "$OUT_WS/custom-lists.json"
-printf 'DOMAIN-SUFFIX,custom-cf.example\n' > "$CUSTOM_WS/sources/custom/domain/cloudflare.list"
+printf 'DOMAIN-SUFFIX,custom-cf.example\n' > "$CUSTOM_WS/rules/domain/cloudflare.list"
 if RULES_BUILD_CUSTOM_TEXT_ONLY=1 "$CUSTOM_WS/scripts/commands/build-custom-rules.sh" >"$TMP_DIR/cf-conflict.stdout" 2>"$TMP_DIR/cf-conflict.stderr"; then
   echo "test failed: custom domain/cloudflare must conflict with upstream domain/cloudflare even with legacy bare entry" >&2
   exit 1

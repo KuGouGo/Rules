@@ -59,6 +59,6 @@ printf '%s\n' 'DOMAIN-SUFFIX,example.com' > "$TMP_DIR/intentional-overlap/domain
 printf '%s\n' 'DOMAIN,api.example.com' > "$TMP_DIR/intentional-overlap/domain/specific.list"
 run_lint "$TMP_DIR/intentional-overlap" >/dev/null
 
-run_lint "$ROOT/sources/custom" >/dev/null
+run_lint "$ROOT/rules" >/dev/null
 
 echo "custom rule quality tests passed"

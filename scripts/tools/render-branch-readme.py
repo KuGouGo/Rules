@@ -9,6 +9,8 @@ from domain_rules import capability_supports_domain_rule, parse_classical_domain
 from platform_capabilities import load_platform_capabilities
 
 MARKER = "<!-- artifact-table -->"
+LICENSE_MARKER = "<!-- license-footer -->"
+LICENSE_FRAGMENT = "_license.md"
 
 
 def _line_count(path: Path, yaml: bool = False) -> int:
@@ -49,7 +51,14 @@ def main() -> int:
     if not rows: print(f"no artifacts found for platform {a.platform} under {a.artifact_root}", file=sys.stderr); return 1
     table = "\n".join(["## 产物清单", "", "| 列表 | 条目数 |", "| --- | ---: |", *(f"| {n} | {c} |" for n, c in rows)]) + "\n"
     tpl = a.template.read_text(encoding="utf-8")
-    a.output.write_text(tpl.replace(MARKER, table.rstrip("\n")) if MARKER in tpl else tpl.rstrip("\n") + "\n\n" + table, encoding="utf-8")
+    rendered = tpl.replace(MARKER, table.rstrip("\n")) if MARKER in tpl else tpl.rstrip("\n") + "\n\n" + table
+    if LICENSE_MARKER in rendered:
+        license_path = a.template.parent / LICENSE_FRAGMENT
+        if not license_path.is_file():
+            print(f"missing shared license fragment: {license_path}", file=sys.stderr)
+            return 1
+        rendered = rendered.replace(LICENSE_MARKER, license_path.read_text(encoding="utf-8").rstrip("\n"))
+    a.output.write_text(rendered, encoding="utf-8")
     return 0
 
 

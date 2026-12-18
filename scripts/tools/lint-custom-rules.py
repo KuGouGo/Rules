@@ -137,8 +137,8 @@ def find_cross_file_ip_overlaps(rules: list[LocatedRule]) -> list[tuple[LocatedR
 
 def main() -> int:
     p = argparse.ArgumentParser(description="Lint custom rule syntax and within-file redundancy.")
-    p.add_argument("--domain-dir", default=str(ROOT / "sources" / "custom" / "domain"))
-    p.add_argument("--ip-dir", default=str(ROOT / "sources" / "custom" / "ip"))
+    p.add_argument("--domain-dir", default=str(ROOT / "rules" / "domain"))
+    p.add_argument("--ip-dir", default=str(ROOT / "rules" / "ip"))
     p.add_argument("--read-custom-lists", default="")
     p.add_argument("--write-custom-lists", default="")
     p.add_argument("--manifest-names", default="")

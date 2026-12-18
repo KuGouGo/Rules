@@ -97,7 +97,7 @@ for group, rules in discovery.items():
 
 # Structural checks on repository-owned custom IP lists
 for custom_ip in ("private.list", "cloudflare.list", "telegram.list"):
-    path = Path("sources/custom/ip") / custom_ip
+    path = Path("rules/ip") / custom_ip
     assert path.is_file(), f"missing {path}"
     lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
     assert lines, f"{path} is empty"

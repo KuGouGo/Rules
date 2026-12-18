@@ -53,6 +53,29 @@ class MiscToolsTest(unittest.TestCase):
             self.assertIn("| ip/cn.list | 1 |", rendered)
             self.assertIn("Footer", rendered)
 
+            tpl_lic = root / "tpl-license.md"
+            tpl_lic.write_text("# Header\n\n<!-- artifact-table -->\n\n<!-- license-footer -->\n", encoding="utf-8")
+            missing_proc = subprocess.run(
+                [sys.executable, str(RENDER_README), "--platform", "surge", "--artifact-root", str(root), "--template", str(tpl_lic), "--output", str(out)],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(missing_proc.returncode, 0)
+            self.assertIn("missing shared license fragment", missing_proc.stderr)
+
+            (root / "_license.md").write_text("## 许可与来源\n\nMIT\n", encoding="utf-8")
+            ok_proc = subprocess.run(
+                [sys.executable, str(RENDER_README), "--platform", "surge", "--artifact-root", str(root), "--template", str(tpl_lic), "--output", str(out)],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
+            rendered_lic = out.read_text(encoding="utf-8")
+            self.assertIn("## 许可与来源\n\nMIT", rendered_lic)
+            self.assertNotIn("<!-- license-footer -->", rendered_lic)
+
     def test_run_with_timeout_kills_child_and_returns_124(self):
         with tempfile.TemporaryDirectory() as tmp:
             pid_file = Path(tmp) / "child.pid"

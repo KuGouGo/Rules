@@ -30,7 +30,7 @@ MIN_DOMAIN_ARTIFACT_FILES="${MIN_DOMAIN_ARTIFACT_FILES:-40}"
 MAX_DOMAIN_ARTIFACT_FILES="${MAX_DOMAIN_ARTIFACT_FILES:-90}"
 if [ -z "${MIN_IP_ARTIFACT_FILES:-}" ]; then
   _upstream_ip_count="$(python3 "$ROOT/scripts/tools/lint-config.py" --dump-ip-artifacts | wc -w | tr -d ' ')"
-  _custom_ip_count="$(find "$ROOT/sources/custom/ip" -maxdepth 1 -type f -name '*.list' 2>/dev/null | wc -l | tr -d ' ')"
+  _custom_ip_count="$(find "$ROOT/rules/ip" -maxdepth 1 -type f -name '*.list' 2>/dev/null | wc -l | tr -d ' ')"
   MIN_IP_ARTIFACT_FILES=$((_upstream_ip_count + _custom_ip_count))
 fi
 

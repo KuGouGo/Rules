@@ -10,7 +10,7 @@ on:
       - 'pyproject.toml'
       - 'config/**'
       - 'scripts/**'
-      - 'sources/custom/**'
+      - 'rules/**'
   pull_request:
     paths:
       - '.github/workflows/**'
@@ -19,7 +19,7 @@ on:
       - 'pyproject.toml'
       - 'config/**'
       - 'scripts/**'
-      - 'sources/custom/**'
+      - 'rules/**'
   schedule:
     - cron: '23 8 * * *'
   workflow_dispatch:

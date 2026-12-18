@@ -158,7 +158,7 @@ def validate_upstreams(data: dict, rep: Reporter, *, allow_file_urls: bool = Fal
         rep.error("upstreams.cn_exclude_registry_asns", "must be a non-empty list of unique positive integer ASNs")
     elif excl != sorted(excl):
         rep.error("upstreams.cn_exclude_registry_asns", "must be sorted in ascending order")
-    custom_ip = ROOT / "sources" / "custom" / "ip"
+    custom_ip = ROOT / "rules" / "ip"
     if custom_ip.is_dir() and (cols := sorted({p.stem for p in custom_ip.glob("*.list")} & set(ip_artifact_names(data)))):
         rep.error("upstreams.ip.custom_collision", f"upstream IP outputs collide with custom IP lists: {cols}")
 
@@ -173,7 +173,7 @@ def validate_domain_publish_policy(data: dict, rep: Reporter) -> None:
         return rep.error(f"{loc}.geolocation_not_cn", "must be a list (geographic list cannot be empty)")
     if missing := sorted({"apple", "google", "telegram"} - policy.geolocation_not_cn):
         rep.error(f"{loc}.geolocation_not_cn", f"missing README-promised lists: {missing}")
-    custom_dom = ROOT / "sources" / "custom" / "domain"
+    custom_dom = ROOT / "rules" / "domain"
     if custom_dom.is_dir():
         pub = ((policy.geolocation_cn | policy.geolocation_not_cn | policy.standalone | policy.geographic_roots) - set(policy.output_renames)) | set(policy.output_renames.values())
         if cols := sorted(pub & {p.stem for p in custom_dom.glob("*.list")}):

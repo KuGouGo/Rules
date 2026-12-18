@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-CODE_PATHS = ("Makefile", "config", "scripts", "sources/custom")
+CODE_PATHS = ("Makefile", "config", "scripts", "rules")
 TAG_RE = re.compile(r"\[inputs ([0-9a-f]{64})\]")
 
 

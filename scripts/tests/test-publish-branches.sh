@@ -15,6 +15,17 @@ TEMPLATE_DIR="$ROOT/config/branch-readmes"
 published_tree_description="分支里只有 \`README.md\`、\`domain/\` 和 \`ip/\`"
 
 
+LICENSE_FRAGMENT="$TEMPLATE_DIR/_license.md"
+[ -f "$LICENSE_FRAGMENT" ] || {
+  echo "test failed: missing shared license fragment $LICENSE_FRAGMENT" >&2
+  exit 1
+}
+grep -F '## 许可与来源' "$LICENSE_FRAGMENT" >/dev/null
+grep -F '[MIT License](https://github.com/KuGouGo/Rules/blob/main/LICENSE)' "$LICENSE_FRAGMENT" >/dev/null
+grep -F '[主 README 的许可与来源](https://github.com/KuGouGo/Rules/blob/main/README.md#许可与来源)' "$LICENSE_FRAGMENT" >/dev/null
+grep -F 'v2fly/domain-list-community' "$LICENSE_FRAGMENT" >/dev/null
+grep -F 'https://github.com/v2fly/domain-list-community/blob/master/LICENSE' "$LICENSE_FRAGMENT" >/dev/null
+
 for branch in "${BRANCHES[@]}"; do
   template="$TEMPLATE_DIR/$branch.md"
   [ -f "$template" ] || {
@@ -27,7 +38,7 @@ for branch in "${BRANCHES[@]}"; do
   grep -F '## 规则说明' "$template" >/dev/null
   grep -F '## 配置示例' "$template" >/dev/null
   grep -F '<!-- artifact-table -->' "$template" >/dev/null
-  grep -F '## 许可与来源' "$template" >/dev/null
+  grep -F '<!-- license-footer -->' "$template" >/dev/null
   case "$branch" in
     surge|quanx) extension=.list ;;
     egern) extension=.yaml ;;
@@ -35,10 +46,6 @@ for branch in "${BRANCHES[@]}"; do
     mihomo) extension=.mrs ;;
   esac
   grep -F "\`$extension\`" "$template" >/dev/null
-  grep -F '[LICENSE](https://github.com/KuGouGo/Rules/blob/main/LICENSE)' "$template" >/dev/null
-  grep -F '[主 README 的许可与来源](https://github.com/KuGouGo/Rules/blob/main/README.md#许可与来源)' "$template" >/dev/null
-  grep -F 'v2fly/domain-list-community' "$template" >/dev/null
-  grep -F 'https://github.com/v2fly/domain-list-community/blob/master/LICENSE' "$template" >/dev/null
 done
 
 grep -F '# Rules / Quantumult X' "$TEMPLATE_DIR/quanx.md" >/dev/null
@@ -121,6 +128,15 @@ for branch in "${BRANCHES[@]}"; do
     echo "test failed: $branch missing README.md" >&2
     exit 1
   }
+  rendered_readme="$(git --git-dir="$REMOTE" show "refs/heads/$branch:README.md")"
+  grep -F '## 许可与来源' <<<"$rendered_readme" >/dev/null || {
+    echo "test failed: $branch README missing expanded license footer" >&2
+    exit 1
+  }
+  if grep -F '<!-- license-footer -->' <<<"$rendered_readme" >/dev/null; then
+    echo "test failed: $branch README left unexpanded license-footer marker" >&2
+    exit 1
+  fi
   git --git-dir="$REMOTE" cat-file -e "refs/heads/$branch:domain/test.$extension" || {
     echo "test failed: $branch missing domain/test.$extension" >&2
     exit 1

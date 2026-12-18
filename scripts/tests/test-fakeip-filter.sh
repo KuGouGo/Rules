@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-CUSTOM_FILE="$ROOT/sources/custom/domain/fakeip-filter.list"
+CUSTOM_FILE="$ROOT/rules/domain/fakeip-filter.list"
 
 if [ ! -s "$CUSTOM_FILE" ]; then
   echo "test failed: local fakeip-filter custom source is missing" >&2
