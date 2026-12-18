@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 from common_utils import atomic_write_text
-from ip_rules import collapse_cidr_strings, intervals_to_cidrs, merge_intervals, parse_cidr_interval, parse_classical_ip_intervals, subtract_intervals
+from ip_rules import UPSTREAM_MIN_PREFIX, collapse_cidr_strings, intervals_to_cidrs, merge_intervals, parse_cidr_interval, parse_classical_ip_intervals, subtract_intervals
 from platform_capabilities import load_platform_capabilities
 
 PLATFORMS = load_platform_capabilities().platforms
@@ -63,9 +63,9 @@ def extract_text_cidrs(input_file: Path, output_file: Path) -> None:
         if not (line := raw.split("#", 1)[0].strip()):
             continue
         try:
-            ver, s, e, _ = parse_cidr_interval(line)
+            ver, s, e, _ = parse_cidr_interval(line, strict=True, min_prefix=UPSTREAM_MIN_PREFIX)
         except ValueError as exc:
-            raise ValueError(f"{input_file}:{line_no} invalid CIDR entry: {line}") from exc
+            raise ValueError(f"{input_file}:{line_no} invalid CIDR entry: {line} ({exc})") from exc
         (v4 if ver == 4 else v6).append((s, e))
     _write_lines(intervals_to_cidrs(merge_intervals(v4), 4) + intervals_to_cidrs(merge_intervals(v6), 6), output_file)
 
@@ -85,9 +85,9 @@ def extract_google_ipranges_json(input_file: Path, output_file: Path) -> None:
         if not isinstance(raw, str) or not raw.strip():
             raise ValueError(f"{input_file}: prefixes[{idx}] prefix must be a non-empty string")
         try:
-            ver, s, e, _ = parse_cidr_interval(raw.strip())
+            ver, s, e, _ = parse_cidr_interval(raw.strip(), strict=True, min_prefix=UPSTREAM_MIN_PREFIX)
         except ValueError as exc:
-            raise ValueError(f"{input_file}: prefixes[{idx}] invalid CIDR entry: {raw!r}") from exc
+            raise ValueError(f"{input_file}: prefixes[{idx}] invalid CIDR entry: {raw!r} ({exc})") from exc
         expected_ver = 4 if p4 is not None else 6
         if ver != expected_ver:
             raise ValueError(f"{input_file}: prefixes[{idx}] expected IPv{expected_ver}, got {raw!r}")

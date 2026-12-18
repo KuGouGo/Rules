@@ -56,14 +56,22 @@ if ! grep -Fq 'normalize-ip-rules.py" custom-source' "$normalize_body"; then
 fi
 
 cat > "$TMP_DIR/mixed.txt" <<'CIDRS'
-192.168.1.1/24
 192.168.1.0/24
-2001:db8::1/32
+192.168.1.0/24
+2001:db8::/32
 # comment
 CIDRS
 
 python3 "$ROOT/scripts/tools/normalize-ip-rules.py" single text "$TMP_DIR/mixed.txt" "$TMP_DIR/mixed.out"
 assert_file_content "$TMP_DIR/mixed.out" $'192.168.1.0/24\n2001:db8::/32'
+
+for bad_line in '192.168.1.1/24' '2001:db8::1/32' '1.0.0.0/7' '2000::/15'; do
+  printf '%s\n' "$bad_line" > "$TMP_DIR/strict-bad.txt"
+  if python3 "$ROOT/scripts/tools/normalize-ip-rules.py" single text "$TMP_DIR/strict-bad.txt" "$TMP_DIR/strict-bad.out" >/dev/null 2>&1; then
+    echo "test failed: upstream text parser should reject $bad_line" >&2
+    exit 1
+  fi
+done
 
 cat > "$TMP_DIR/merge-a.txt" <<'CIDRS'
 10.0.0.0/8
@@ -191,9 +199,9 @@ assert_file_content \
   $'no_resolve: true\n\nip_cidr_set:\n  - \'192.168.1.0/24\'\n\nip_cidr6_set:\n  - \'2001:db8::/32\''
 
 cat > "$TMP_DIR/surge-source.list" <<'CIDRS'
-IP-CIDR,10.1.2.3/8,no-resolve
+IP-CIDR,10.1.0.0/16,no-resolve
 IP-CIDR,10.0.0.0/8,no-resolve
-IP-CIDR6,2001:db8::1/32,no-resolve
+IP-CIDR6,2001:db8::/32,no-resolve
 CIDRS
 
 normalize_ip_surge_list_to_plain "$TMP_DIR/surge-source.list" "$TMP_DIR/surge-source.plain"

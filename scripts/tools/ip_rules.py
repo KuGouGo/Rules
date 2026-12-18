@@ -1,13 +1,58 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-import ipaddress
 import socket
 from bisect import bisect_right
 from pathlib import Path
 
 IP_RULE_TYPES = {"IP-CIDR", "IP-CIDR6"}
 _AF4, _AF6 = socket.AF_INET, socket.AF_INET6
+UPSTREAM_MIN_PREFIX = (8, 16)
+
+# IANA non-global address blocks (RFC 6890 / RFC 9637), hardcoded to avoid
+# depending on private CPython ipaddress internals.
+NON_GLOBAL_V4 = (
+    "0.0.0.0/8",
+    "10.0.0.0/8",
+    "100.64.0.0/10",
+    "127.0.0.0/8",
+    "169.254.0.0/16",
+    "172.16.0.0/12",
+    "192.0.0.0/24",
+    "192.0.0.170/31",
+    "192.0.2.0/24",
+    "192.168.0.0/16",
+    "198.18.0.0/15",
+    "198.51.100.0/24",
+    "203.0.113.0/24",
+    "240.0.0.0/4",
+    "255.255.255.255/32",
+)
+GLOBAL_EXCEPTIONS_V4 = (
+    "192.0.0.9/32",
+    "192.0.0.10/32",
+)
+NON_GLOBAL_V6 = (
+    "::/128",
+    "::1/128",
+    "::ffff:0.0.0.0/96",
+    "64:ff9b:1::/48",
+    "100::/64",
+    "2001::/23",
+    "2001:db8::/32",
+    "2002::/16",
+    "3fff::/20",
+    "fc00::/7",
+    "fe80::/10",
+)
+GLOBAL_EXCEPTIONS_V6 = (
+    "2001:1::1/128",
+    "2001:1::2/128",
+    "2001:3::/32",
+    "2001:4:112::/48",
+    "2001:20::/28",
+    "2001:30::/28",
+)
 
 
 def strip_inline_comment(line: str) -> str:
@@ -15,7 +60,12 @@ def strip_inline_comment(line: str) -> str:
     return value.rstrip() if marker else value.rstrip("\r")
 
 
-def parse_cidr_interval(cidr: str) -> tuple[int, int, int, int]:
+def parse_cidr_interval(
+    cidr: str,
+    *,
+    strict: bool = False,
+    min_prefix: tuple[int, int] | None = None,
+) -> tuple[int, int, int, int]:
     addr_s, sep, plen_s = cidr.partition("/")
     ver, af, max_bits = (6, _AF6, 128) if ":" in addr_s else (4, _AF4, 32)
     try:
@@ -27,8 +77,14 @@ def parse_cidr_interval(cidr: str) -> tuple[int, int, int, int]:
     if not plen_s.isdigit() or (len(plen_s) > 1 and plen_s[0] == "0") or int(plen_s) > max_bits:
         raise ValueError(f"invalid prefix length: {cidr!r}")
     plen = int(plen_s)
+    if min_prefix is not None:
+        min_p = min_prefix[0] if ver == 4 else min_prefix[1]
+        if plen < min_p:
+            raise ValueError(f"prefix length /{plen} shorter than minimum /{min_p}: {cidr!r}")
     hb = max_bits - plen
     start = (addr_int >> hb) << hb
+    if strict and start != addr_int:
+        raise ValueError(f"host bits set: {cidr!r}")
     return ver, start, (start | ((1 << hb) - 1)) if hb else start, plen
 
 
@@ -99,23 +155,22 @@ def collapse_cidr_strings(values: list[str]) -> list[str]:
 
 
 def _non_global_ranges(version: int) -> tuple[list[int], list[int]]:
-    consts = ipaddress._IPv4Constants if version == 4 else ipaddress._IPv6Constants
-    raw = [(int(n.network_address), int(n.broadcast_address)) for n in consts._private_networks]
-    if version == 4:
-        cgn = ipaddress.IPv4Network("100.64.0.0/10")
-        raw.append((int(cgn.network_address), int(cgn.broadcast_address)))
-    merged = merge_intervals(raw)
-    return [s for s, _ in merged], [e for _, e in merged]
+    blocks, exceptions = (NON_GLOBAL_V4, GLOBAL_EXCEPTIONS_V4) if version == 4 else (NON_GLOBAL_V6, GLOBAL_EXCEPTIONS_V6)
+    ng = merge_intervals([(s, e) for _, s, e, _ in (parse_cidr_interval(c, strict=True) for c in blocks)])
+    exc = merge_intervals([(s, e) for _, s, e, _ in (parse_cidr_interval(c, strict=True) for c in exceptions)])
+    effective = subtract_intervals(ng, exc)
+    return [s for s, _ in effective], [e for _, e in effective]
 
 
 _NG4_S, _NG4_E = _non_global_ranges(4)
 _NG6_S, _NG6_E = _non_global_ranges(6)
 
 
-def cidr_is_global_fast(version: int, start: int, end: int, cidr_text: str) -> bool:
+def cidr_is_global_fast(version: int, start: int, end: int, cidr_text: str = "") -> bool:
+    del cidr_text
     starts, ends = (_NG4_S, _NG4_E) if version == 4 else (_NG6_S, _NG6_E)
     pos = bisect_right(starts, end) - 1
-    return True if (pos < 0 or ends[pos] < start) else ipaddress.ip_network(cidr_text, strict=False).is_global
+    return pos < 0 or ends[pos] < start
 
 
 def parse_classical_ip_intervals(path: Path, *, require_canonical: bool = True) -> tuple[list[tuple[str, int, int, int, str, int]], list[str]]:

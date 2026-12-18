@@ -162,4 +162,5 @@ while IFS=$'\t' read -r platform _ _ section _ _ _; do
   if [ "$section" != ip ]; then continue; fi
   prepare_branch "${PUBLISH_BRANCH[$platform]}" "domain/$platform" "ip/$platform" "${PUBLISH_DOMAIN_EXTENSION[$platform]}" "${PUBLISH_IP_EXTENSION[$platform]}"
 done <<< "$CAPABILITY_REGISTRY"
+python3 "$ROOT/scripts/tools/check-publish-regression.py" --repo "$ROOT" --artifacts "$ARTIFACT_ROOT"
 publish_queued_refs
