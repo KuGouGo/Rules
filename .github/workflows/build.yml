@@ -93,7 +93,7 @@ jobs:
           fi
       - name: Install pinned Python lint tools
         if: steps.precheck.outputs.skip != 'true'
-        run: python3 -m pip install --disable-pip-version-check -q --upgrade 'pip>=25.1' && python3 -m pip install --disable-pip-version-check -q --group dev
+        run: make dev-tools
       - name: Validate repository
         if: steps.precheck.outputs.skip != 'true'
         run: REQUIRE_SHELLCHECK=1 REQUIRE_PYTHON_LINT=1 make validate
@@ -134,7 +134,7 @@ jobs:
           brew install bash shellcheck
           echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
       - name: Install pinned Python lint tools
-        run: python3 -m pip install --disable-pip-version-check -q --upgrade 'pip>=25.1' && python3 -m pip install --disable-pip-version-check -q --group dev
+        run: make dev-tools
       - name: Validate repository
         run: REQUIRE_SHELLCHECK=1 REQUIRE_PYTHON_LINT=1 make validate
 

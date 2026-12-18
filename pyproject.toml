@@ -1,6 +1,6 @@
 # Tool configuration only; this repository is not a Python package.
 
-# Pinned developer lint tools: `make dev-tools` locally, `pip install --group dev` in CI.
+# Pinned developer lint tools: installed into .venv by `make dev-tools` (locally and in CI).
 # scripts/tools/update-dependencies.py bumps these pins automatically.
 [dependency-groups]
 dev = [
