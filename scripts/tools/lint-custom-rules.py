@@ -38,7 +38,7 @@ def load_rules(directory: Path, family: str, rep: Reporter) -> list[LocatedRule]
         if not RULE_FILE_NAME_RE.fullmatch(path.stem):
             rep.error(f"{path}:0 invalid custom rule filename; use lowercase letters, digits, and hyphens only")
         if family == "domain":
-            rules, errs = parse_classical_domain_file(path, require_canonical=True)
+            rules, errs = parse_classical_domain_file(path, require_canonical=True, allow_single_label_suffix=True, require_lowercase_regex=True)
             rep.errors.extend(errs)
             if not rules: rep.error(f"{path}:0 has no effective rules")
             out.extend(LocatedRule(path.name, path, r.line_no, r.text, r.value) for r in rules)

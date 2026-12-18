@@ -79,6 +79,21 @@ class VerifyDomainDerivativesTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("proxy@cn must be a cn attribute derivative of proxy", result.stderr)
 
+    def test_category_cn_derivative_validated_when_category_published(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "manifest.json"
+            data = build_manifest()
+            data["lists"].append({"name": "apple", "kind": "base", "rules": 100})
+            manifest.write_text(json.dumps(data), encoding="utf-8")
+            result = self.run_tool(manifest)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("apple@cn derivative is missing", result.stderr)
+
+            data["lists"].append({"name": "apple@cn", "kind": "attr", "base": "apple", "attr": "cn", "rules": 10})
+            manifest.write_text(json.dumps(data), encoding="utf-8")
+            ok = self.run_tool(manifest)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

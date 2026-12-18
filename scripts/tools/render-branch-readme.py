@@ -33,7 +33,7 @@ def collect_rows(platform: str, artifact_root: Path) -> list[tuple[str, int]]:
                 else:
                     rules, errs = parse_classical_domain_file(p, allow_single_label_suffix=True)
                     if errs: raise ValueError("\n".join(errs))
-                    count = len({e for r in rules if (e := render_mihomo_domain_entry(r.kind, r.value, cap.rule_mappings, cap.unsupported_kinds)) is not None}) if platform == "mihomo" else sum(1 for r in rules if capability_supports_domain_rule(cap, r.kind, r.value))
+                    count = len({e for r in rules for e in render_mihomo_domain_entry(r.kind, r.value, cap.rule_mappings, cap.unsupported_kinds)}) if platform == "mihomo" else sum(1 for r in rules if capability_supports_domain_rule(cap, r.kind, r.value))
                 rows.append((f"{sec}/{p.stem}.{ext}", count))
     else:
         raise ValueError(f"unsupported platform: {platform}")

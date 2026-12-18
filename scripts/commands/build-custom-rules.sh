@@ -96,26 +96,24 @@ while IFS= read -r f; do
   assert_no_name_conflict "$base" ip
 done <<< "$IP_RULE_FILES"
 
-src_ver=""
 jobs=""
 if [ "$TEXT_ONLY_MODE" -ne 1 ]; then
   ensure_sing_box
   if [ -n "$IP_RULE_FILES" ]; then ensure_mihomo; fi
-  src_ver="$(detect_singbox_rule_set_source_version)"
   jobs="$(detect_compile_jobs)"
 fi
 
 if [ -n "$DOMAIN_RULE_FILES" ]; then
   domain_args=(custom-dir "$ROOT/sources/custom/domain" "$CANONICAL_STAGE_ROOT/domain" "$STAGE_ROOT/domain" "$TMP_DOMAIN_DIR")
   if [ "$TEXT_ONLY_MODE" -ne 1 ]; then domain_args+=(--binary-inputs); fi
-  SINGBOX_RULE_SET_VERSION="${src_ver:-4}" python3 "$ROOT/scripts/tools/export-domain-rules.py" "${domain_args[@]}"
+  python3 "$ROOT/scripts/tools/export-domain-rules.py" "${domain_args[@]}"
 fi
 
 if [ -n "$IP_RULE_FILES" ]; then
   ip_args=(custom-dir "$ROOT/sources/custom/ip" "$CANONICAL_STAGE_ROOT/ip" "$STAGE_ROOT/ip" "$TMP_IP_DIR")
   if [ "$TEXT_ONLY_MODE" -ne 1 ]; then ip_args+=(--binary-inputs); fi
   if [ "$SURGE_IP_APPEND_NO_RESOLVE" != "1" ]; then ip_args+=(--omit-no-resolve); fi
-  SINGBOX_RULE_SET_VERSION="${src_ver:-4}" python3 "$ROOT/scripts/tools/normalize-ip-rules.py" "${ip_args[@]}"
+  python3 "$ROOT/scripts/tools/normalize-ip-rules.py" "${ip_args[@]}"
 fi
 
 if [ "$TEXT_ONLY_MODE" -ne 1 ]; then

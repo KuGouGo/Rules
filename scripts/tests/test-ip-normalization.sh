@@ -39,10 +39,6 @@ assert_equals() {
   fi
 }
 
-assert_equals "4" "$(singbox_rule_set_source_version_for_release 1.13.11)" "sing-box 1.13 uses source format v4"
-assert_equals "5" "$(singbox_rule_set_source_version_for_release 1.14.0)" "sing-box 1.14 uses source format v5"
-assert_equals "3" "$(singbox_rule_set_source_version_for_release 1.12.0)" "sing-box 1.12 uses source format v3"
-
 normalize_body="$TMP_DIR/normalize-ip-rule-source.body"
 awk '
   /^normalize_ip_rule_source\(\) \{/ { capture = 1 }
@@ -221,7 +217,7 @@ python3 "$ROOT/scripts/tools/normalize-ip-rules.py" \
   "$TMP_DIR/singbox.json"
 assert_file_content \
   "$TMP_DIR/singbox.json" \
-  '{"version":4,"rules":[{"ip_cidr":["192.168.1.0/24","2001:db8::/32"]}]}'
+  '{"version":2,"rules":[{"ip_cidr":["192.168.1.0/24","2001:db8::/32"]}]}'
 
 cat > "$TMP_DIR/iptoasn-v4.tsv" <<'TSV'
 167904256	167904511	15169	US	Google
@@ -513,7 +509,7 @@ assert_file_content \
   $'10.2.4.0/24\n2001:db8:30::/48'
 assert_file_content \
   "$TMP_DIR/render-bin/google.json" \
-  '{"version":4,"rules":[{"ip_cidr":["10.2.4.0/24","2001:db8:30::/48"]}]}'
+  '{"version":2,"rules":[{"ip_cidr":["10.2.4.0/24","2001:db8:30::/48"]}]}'
 
 # --- custom-dir ---
 mkdir -p "$TMP_DIR/custom-src"
@@ -552,7 +548,7 @@ assert_file_content \
   $'192.0.2.0/24\n2001:db8::/32'
 assert_file_content \
   "$TMP_DIR/custom-tmp/myip.json" \
-  '{"version":4,"rules":[{"ip_cidr":["192.0.2.0/24","2001:db8::/32"]}]}'
+  '{"version":2,"rules":[{"ip_cidr":["192.0.2.0/24","2001:db8::/32"]}]}'
 
 # --- google-ipranges-json & subtract ---
 cat > "$TMP_DIR/goog.json" <<'JSON'

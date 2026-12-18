@@ -6,6 +6,18 @@ import sys
 import tempfile
 from pathlib import Path
 
+SINGBOX_RULE_SET_VERSION = 2
+
+
+def singbox_rule_set_version() -> int:
+    raw = os.environ.get("SINGBOX_RULE_SET_VERSION")
+    if raw is None:
+        return SINGBOX_RULE_SET_VERSION
+    try:
+        return int(raw)
+    except ValueError:
+        raise SystemExit(f"invalid SINGBOX_RULE_SET_VERSION environment value: {raw!r}") from None
+
 
 class Reporter:
     def __init__(self) -> None:

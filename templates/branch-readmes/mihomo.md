@@ -5,6 +5,7 @@
 ## 规则说明
 
 - **文件格式**：`domain/` 与 `ip/` 均为官方编译生成的 `.mrs` 二进制规则集。
+- **规则覆盖说明**：`behavior: domain` 的 `.mrs` 格式不包含 `DOMAIN-KEYWORD` 与无法有限展开或转换为通配符的 `DOMAIN-REGEX` 规则。
 - **订阅方式**：在 `rule-providers` 中将 `format` 设为 `mrs`，域名规则使用 `behavior: domain`，IP 规则使用 `behavior: ipcidr`。
 - **分类说明与顺序**：各规则的适用范围及推荐分流顺序见 [主 README 规则说明](https://github.com/KuGouGo/Rules/blob/main/README.md#规则说明)。
 

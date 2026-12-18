@@ -170,8 +170,7 @@ render_ip_artifacts() {
     rm -rf "$IP_BUILD_TMP_DIR/binary-compile"
     mkdir -p "$IP_BUILD_TMP_DIR/binary-compile"
     render_args+=(--binary-input-dir "$IP_BUILD_TMP_DIR/binary-compile")
-    SINGBOX_RULE_SET_VERSION="$(detect_singbox_rule_set_source_version)" \
-      python3 "$ROOT_DIR/scripts/tools/normalize-ip-rules.py" "${render_args[@]}"
+    python3 "$ROOT_DIR/scripts/tools/normalize-ip-rules.py" "${render_args[@]}"
     assert_files_present "$IP_ARTIFACTS_DIR/surge" "$IP_ARTIFACTS_DIR/surge/*.list"
     assert_files_present "$IP_ARTIFACTS_DIR/quanx" "$IP_ARTIFACTS_DIR/quanx/*.list"
     assert_files_present "$IP_ARTIFACTS_DIR/egern" "$IP_ARTIFACTS_DIR/egern/*.yaml"
@@ -195,7 +194,7 @@ main() {
   check_upstream_health domain dlc "$WORK_TMP_DIR/domain-list-community/data" "$DOMAIN_RULE_TMP_DIR"
   python3 "$ROOT_DIR/scripts/tools/export-domain-rules.py" domain-rule-manifest "$DOMAIN_RULE_TMP_DIR" "$DOMAIN_RULE_MANIFEST_FILE"
   stage_domain_canonical_rules "$DOMAIN_RULE_TMP_DIR" "$CANONICAL_ARTIFACTS_DIR/domain"
-  python3 "$ROOT_DIR/scripts/tools/verify-domain-derivatives.py" "$DOMAIN_RULE_MANIFEST_FILE" "$DLC_MIN_AGGREGATE_CN_RULES"
+  python3 "$ROOT_DIR/scripts/tools/verify-domain-derivatives.py" "$DOMAIN_RULE_MANIFEST_FILE" "$DLC_MIN_AGGREGATE_CN_RULES" --publish-policy "$DOMAIN_PUBLISH_POLICY"
   assert_files_present "$DOMAIN_RULE_TMP_DIR" "$DOMAIN_RULE_TMP_DIR/*.list"
   render_domain_rule_dir_to_text_platform_dirs "$DOMAIN_RULE_TMP_DIR" "$DOMAIN_ARTIFACTS_DIR/surge" "$DOMAIN_ARTIFACTS_DIR/quanx" "$DOMAIN_ARTIFACTS_DIR/egern"
   assert_files_present "$DOMAIN_ARTIFACTS_DIR/surge" "$DOMAIN_ARTIFACTS_DIR/surge/*.list"

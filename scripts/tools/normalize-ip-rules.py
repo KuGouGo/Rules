@@ -11,7 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from common_utils import atomic_write_text
+from common_utils import atomic_write_text, singbox_rule_set_version
 from ip_rules import (
     UPSTREAM_MIN_PREFIX,
     collapse_cidr_strings,
@@ -30,16 +30,6 @@ _AF4, _AF6 = socket.AF_INET, socket.AF_INET6
 @functools.cache
 def _platforms():
     return load_platform_capabilities().platforms
-
-
-def _singbox_version() -> int:
-    raw = os.environ.get("SINGBOX_RULE_SET_VERSION")
-    if raw is None:
-        return 4
-    try:
-        return int(raw)
-    except ValueError:
-        raise SystemExit(f"invalid SINGBOX_RULE_SET_VERSION environment value: {raw!r}")
 
 
 def _write_lines(lines: list[str], output_file: Path) -> None:
@@ -346,7 +336,7 @@ def _write_singbox_cidrs(cidrs: list[str], output_file: Path, source_label: Path
         raise ValueError("unsupported sing-box IP renderer implementation")
     if not cidrs:
         raise ValueError(f"no CIDR entries in sing-box JSON input: {source_label}")
-    atomic_write_text(output_file, json.dumps({"version": _singbox_version(), "rules": [{"ip_cidr": cidrs}]}, separators=(",", ":")))
+    atomic_write_text(output_file, json.dumps({"version": singbox_rule_set_version(), "rules": [{"ip_cidr": cidrs}]}, separators=(",", ":")))
 
 
 def _write_canonical_cidrs(cidrs: list[str], output_file: Path) -> None:

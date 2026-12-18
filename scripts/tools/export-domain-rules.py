@@ -8,7 +8,15 @@ import shutil
 import sys
 from pathlib import Path
 
-from domain_publish_policy import GEO_CN, GEO_NOT_CN, PublishPolicy, load_publish_policy
+from common_utils import singbox_rule_set_version
+from domain_publish_policy import (
+    GEO_CN,
+    GEO_NOT_CN,
+    PER_CATEGORY_CN_DERIVATIVES,
+    PublishPolicy,
+    filter_geo_not_cn_against_cn,
+    load_publish_policy,
+)
 from domain_rules import (
     GEOGRAPHIC_BASE_EXCLUDED_ATTRS, UNWANTED_DLC_ATTRS, DlcInclude, DlcRule,
     capability_supports_domain_rule, compact_domain_rules, has_suffix_ancestor,
@@ -18,7 +26,7 @@ from domain_rules import (
 from platform_capabilities import Capability, load_platform_capabilities
 
 ROOT = Path(__file__).resolve().parents[2]
-REGIONAL_ATTRS, PER_CATEGORY_CN_DERIVATIVES, ALWAYS_PUBLISHED = ("!cn", "cn"), {"apple", "google", "microsoft", "steam"}, {"cn", "private"}
+REGIONAL_ATTRS, ALWAYS_PUBLISHED = ("!cn", "cn"), {"cn", "private"}
 PRESERVE_UNWANTED_LISTS = frozenset({"category-httpdns-cn"})
 PLATFORMS = load_platform_capabilities(ROOT / "config" / "domain-platform-capabilities.json").platforms
 EGERN_MAP = PLATFORMS["egern"].domain.rule_mappings
@@ -31,7 +39,6 @@ def _env_int(name: str, default: int) -> int:
     except ValueError: raise SystemExit(f"invalid {name} environment value: {val!r}") from None
 
 MIHOMO_MRS_SKIP_WARN_PERCENT = _env_int("MIHOMO_MRS_SKIP_WARN_PERCENT", 30)
-SINGBOX_RULE_SET_VERSION = _env_int("SINGBOX_RULE_SET_VERSION", 4)
 
 def _count_unsupported(rules: list[DlcRule], cap: Capability) -> dict[str, int]:
     skipped: dict[str, int] = {}
@@ -102,16 +109,20 @@ def _egern_text(rules: list[DlcRule]) -> str:
 
 def _mihomo_lines(input_file: Path, rules: list[DlcRule], print_summary: bool = True) -> list[str]:
     cap = PLATFORMS["mihomo"].domain
-    if print_summary and (skipped := _count_unsupported(rules, cap)):
-        details = ", ".join(f"{k}={v}" for k, v in sorted(skipped.items()))
+    if skipped := _count_unsupported(rules, cap):
         pct = sum(skipped.values()) * 100 // len(rules) if rules else 0
-        print(f"mihomo mrs summary: {input_file.name} skips unsupported rules: {details}", file=sys.stderr)
+        if print_summary:
+            details = ", ".join(f"{k}={v}" for k, v in sorted(skipped.items()))
+            print(f"mihomo mrs summary: {input_file.name} skips unsupported rules: {details}", file=sys.stderr)
         if pct > MIHOMO_MRS_SKIP_WARN_PERCENT:
             print(f"mihomo mrs warning: {input_file.name} skips {pct}% unsupported rules (threshold {MIHOMO_MRS_SKIP_WARN_PERCENT}%)", file=sys.stderr)
-    entries, seen = [], set()
+    entries: list[str] = []
+    seen: set[str] = set()
     for r in rules:
-        if (norm := render_mihomo_domain_entry(r.kind, r.value, MIHOMO_MAP, cap.unsupported_kinds)) is not None and norm not in seen:
-            seen.add(norm); entries.append(norm)
+        for norm in render_mihomo_domain_entry(r.kind, r.value, MIHOMO_MAP, cap.unsupported_kinds):
+            if norm not in seen:
+                seen.add(norm)
+                entries.append(norm)
     return entries
 
 def _singbox_json_text(rules: list[DlcRule]) -> str:
@@ -120,7 +131,32 @@ def _singbox_json_text(rules: list[DlcRule]) -> str:
         if r.kind not in unsup:
             if (t := SINGBOX_MAP.get(r.kind)) is None: raise ValueError(f"unsupported sing-box domain mapping for {r.kind}")
             payload.setdefault(t, []).append(r.value)
-    return json.dumps({"version": SINGBOX_RULE_SET_VERSION, "rules": [payload]}, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps({"version": singbox_rule_set_version(), "rules": [payload]}, ensure_ascii=False, separators=(",", ":"))
+
+
+def _render_classical_platform(rules: list[DlcRule], plat: str, name: str, out_path: Path, *, policy_tag: str | None = None, print_summary: bool = False) -> None:
+    cap = PLATFORMS[plat].domain
+    if print_summary and (sk := _count_unsupported(rules, cap)):
+        details = ", ".join(f"{k}={v}" for k, v in sorted(sk.items()))
+        print(f"domain summary: {name} skips unsupported rules for {plat}: {details}", file=sys.stderr)
+    _write_lines(render_classical_domain_lines(rules, cap.rule_mappings, cap.unsupported_kinds, policy_tag), out_path)
+
+
+def _render_text_platforms(
+    rules: list[DlcRule],
+    name: str,
+    s_out: Path,
+    q_out: Path,
+    e_out: Path,
+    *,
+    print_summary: bool = False,
+) -> None:
+    _render_classical_platform(rules, "surge", name, s_out, print_summary=print_summary)
+    _render_classical_platform(rules, "quanx", name, q_out, policy_tag=name, print_summary=print_summary)
+    if egern := _egern_text(rules):
+        e_out.write_text(egern, encoding="utf-8")
+    elif print_summary:
+        print(f"warning: skipping empty artifact output: {e_out}", file=sys.stderr)
 
 def _reachable(include_rules: dict[str, list[DlcInclude]], root: str) -> set[str]:
     seen, stack = set(), [root]
@@ -169,8 +205,7 @@ def export_lists(data_dir: Path, output_dir: Path, publish_policy: Path | None =
     cn_exact, cn_sfx = _index_rules(filter_base("cn", strip_unwanted(resolve("cn"))))
     folded_cn = [r for r in global_cn.values() if not _is_covered(r.kind, r.value, cn_exact, cn_sfx)]
     folded_not_cn = list(global_not_cn.values())
-    geo_cn_exact, geo_cn_raw_sfx = _index_rules(filter_base(GEO_CN, strip_unwanted(resolve(GEO_CN))))
-    geo_cn_sfx = {s for s in geo_cn_raw_sfx if "." in s}
+    geo_cn_base = filter_base(GEO_CN, strip_unwanted(resolve(GEO_CN)))
 
     output_dir.mkdir(parents=True, exist_ok=True)
     all_names = set(direct) | set(affiliated)
@@ -201,7 +236,8 @@ def export_lists(data_dir: Path, output_dir: Path, publish_policy: Path | None =
         if name == GEO_NOT_CN: resolved = resolved + folded_cn + folded_not_cn
         unique_rules, by_attr = _collect_rules_and_attrs(resolved)
         base_rules = filter_base(name, resolved)
-        if name == GEO_NOT_CN: base_rules = [r for r in base_rules if not _is_covered(r.kind, r.value, geo_cn_exact, geo_cn_sfx)]
+        if name == GEO_NOT_CN:
+            base_rules = filter_geo_not_cn_against_cn(base_rules, geo_cn_base)
         write_set(pub_name, unique_rules if base_rules is resolved else _collect_rules_and_attrs(base_rules)[0])
         if name in PER_CATEGORY_CN_DERIVATIVES and by_attr.get("cn"): write_set(f"{pub_name}@cn", by_attr["cn"])
         if name == GEO_NOT_CN:
@@ -248,7 +284,6 @@ def export_custom_dir(
     s_dir, q_dir, e_dir = stage_domain_dir / "surge", stage_domain_dir / "quanx", stage_domain_dir / "egern"
     for d in (canonical_dir, s_dir, q_dir, e_dir, tmp_domain_dir):
         d.mkdir(parents=True, exist_ok=True)
-    s_cap, q_cap = PLATFORMS["surge"].domain, PLATFORMS["quanx"].domain
     for f in sorted(source_dir.glob("*.list"), key=lambda x: x.name):
         if not f.is_file():
             continue
@@ -262,19 +297,7 @@ def export_custom_dir(
             f"KEYWORD={counts['DOMAIN-KEYWORD']}, REGEX={counts['DOMAIN-REGEX']})"
         )
         _write_lines([f"{r.kind},{r.value}" for r in rules], canonical_dir / f"{f.stem}.list")
-        for plat, cap, out_path, tag in (
-            ("surge", s_cap, s_dir / f"{f.stem}.list", None),
-            ("quanx", q_cap, q_dir / f"{f.stem}.list", f.stem),
-        ):
-            if sk := _count_unsupported(rules, cap):
-                details = ", ".join(f"{k}={v}" for k, v in sorted(sk.items()))
-                print(f"domain summary: {f.stem} skips unsupported rules for {plat}: {details}", file=sys.stderr)
-            _write_lines(render_classical_domain_lines(rules, cap.rule_mappings, cap.unsupported_kinds, tag), out_path)
-        egern_out = e_dir / f"{f.stem}.yaml"
-        if egern := _egern_text(rules):
-            egern_out.write_text(egern, encoding="utf-8")
-        else:
-            print(f"warning: skipping empty artifact output: {egern_out}", file=sys.stderr)
+        _render_text_platforms(rules, f.stem, s_dir / f"{f.stem}.list", q_dir / f"{f.stem}.list", e_dir / f"{f.stem}.yaml", print_summary=True)
         if binary_inputs:
             (tmp_domain_dir / f"{f.stem}.json").write_text(_singbox_json_text(rules), encoding="utf-8")
             mihomo_entries = _mihomo_lines(f, rules, print_summary=True)
@@ -309,11 +332,14 @@ def main() -> int:
         elif a.cmd == "normalize-classical": _write_lines([f"{r.kind},{r.value}" for r in _parse_classical(Path(a.input_file))], Path(a.output_file))
         elif a.cmd in {"surge-list", "quanx-list"}:
             inp, plat = Path(a.input_file), "surge" if a.cmd == "surge-list" else "quanx"
-            rules, cap = _parse_classical(inp), PLATFORMS[plat].domain
-            if sk := _count_unsupported(rules, cap):
-                details = ", ".join(f"{k}={v}" for k, v in sorted(sk.items()))
-                print(f"domain summary: {inp.stem} skips unsupported rules for {plat}: {details}", file=sys.stderr)
-            _write_lines(render_classical_domain_lines(rules, cap.rule_mappings, cap.unsupported_kinds, None if plat == "surge" else a.policy_tag), Path(a.output_file))
+            _render_classical_platform(
+                _parse_classical(inp),
+                plat,
+                inp.stem,
+                Path(a.output_file),
+                policy_tag=None if plat == "surge" else a.policy_tag,
+                print_summary=True,
+            )
         elif a.cmd == "egern-yaml":
             out = Path(a.output_file)
             if egern := _egern_text(_parse_classical(Path(a.input_file))): out.write_text(egern, encoding="utf-8")
@@ -323,12 +349,8 @@ def main() -> int:
         elif a.cmd == "text-platform-dirs":
             s_dir, q_dir, e_dir = Path(a.surge_dir), Path(a.quanx_dir), Path(a.egern_dir)
             _reset_dirs(s_dir, q_dir, e_dir)
-            s_cap, q_cap = PLATFORMS["surge"].domain, PLATFORMS["quanx"].domain
             for f in sorted(Path(a.rule_dir).glob("*.list"), key=lambda x: x.name):
-                rules = _parse_classical(f)
-                _write_lines(render_classical_domain_lines(rules, s_cap.rule_mappings, s_cap.unsupported_kinds), s_dir / f"{f.stem}.list")
-                _write_lines(render_classical_domain_lines(rules, q_cap.rule_mappings, q_cap.unsupported_kinds, f.stem), q_dir / f"{f.stem}.list")
-                if egern := _egern_text(rules): (e_dir / f"{f.stem}.yaml").write_text(egern, encoding="utf-8")
+                _render_text_platforms(_parse_classical(f), f.stem, s_dir / f"{f.stem}.list", q_dir / f"{f.stem}.list", e_dir / f"{f.stem}.yaml")
         elif a.cmd == "binary-input-dir":
             out_dir = Path(a.output_dir); _reset_dirs(out_dir)
             for f in sorted(Path(a.rule_dir).glob("*.list"), key=lambda x: x.name):

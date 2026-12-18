@@ -212,7 +212,7 @@ test_batch_domain_dir_outputs() {
     "$TMP_DIR/batch/binary"
   cp "$FIXTURE_ROOT/input/mixed.list" "$TMP_DIR/batch/input/mixed.list"
   cat > "$TMP_DIR/batch/input/regex-only.list" <<'EOF'
-DOMAIN-REGEX,^regex-only\.example$
+DOMAIN-REGEX,^regex-only-[0-9]+\.example$
 EOF
 
   python3 "$ROOT/scripts/tools/export-domain-rules.py" text-platform-dirs \
@@ -221,11 +221,10 @@ EOF
     "$TMP_DIR/batch/quanx" \
     "$TMP_DIR/batch/egern"
 
-  SINGBOX_RULE_SET_VERSION=4 \
-    python3 "$ROOT/scripts/tools/export-domain-rules.py" binary-input-dir \
-      "$TMP_DIR/batch/input" \
-      "$TMP_DIR/batch/binary" \
-      2>"$TMP_DIR/batch/binary.stderr"
+  python3 "$ROOT/scripts/tools/export-domain-rules.py" binary-input-dir \
+    "$TMP_DIR/batch/input" \
+    "$TMP_DIR/batch/binary" \
+    2>"$TMP_DIR/batch/binary.stderr"
 
   assert_file_equals \
     "$FIXTURE_ROOT/expected/mixed.surge.list" \
@@ -299,10 +298,12 @@ EOF
   cat > "$TMP_DIR/include_filter/expected.surge.list" <<'EOF'
 DOMAIN-SUFFIX,example.com
 DOMAIN-KEYWORD,cn-keyword
+DOMAIN,cn-regex.example
 EOF
 
   cat > "$TMP_DIR/include_filter/expected.mihomo.txt" <<'EOF'
 +.example.com
+cn-regex.example
 EOF
 
   assert_file_equals \
@@ -1057,6 +1058,7 @@ EOF
 include:cn
 EOF
   cat > "$TMP_DIR/geo_suffix_excl/data/geolocation-!cn" <<'EOF'
+domain:baidu.com
 full:sub.baidu.com
 domain:cdn.baidu.com
 domain:google.cn
@@ -1068,13 +1070,15 @@ EOF
     "$TMP_DIR/geo_suffix_excl/out"
 
   cat > "$TMP_DIR/geo_suffix_excl/expected.list" <<'EOF'
+DOMAIN,sub.baidu.com
+DOMAIN-SUFFIX,cdn.baidu.com
 DOMAIN-SUFFIX,google.cn
 DOMAIN-SUFFIX,example.org
 EOF
   assert_file_equals \
     "$TMP_DIR/geo_suffix_excl/expected.list" \
     "$TMP_DIR/geo_suffix_excl/out/geolocation-!cn.list" \
-    "geolocation-!cn excludes subdomains of multi-label geolocation-cn suffixes but keeps subdomains of single-label TLDs"
+    "geolocation-!cn subtracts only exact geolocation-cn duplicates and keeps narrower overrides"
 
   python3 "$ROOT/scripts/tools/audit-dlc-data.py" \
     "$TMP_DIR/geo_suffix_excl/data" \

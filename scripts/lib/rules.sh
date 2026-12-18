@@ -6,7 +6,6 @@ source "$ROOT/scripts/lib/common.sh"
 
 : "${SURGE_IP_APPEND_NO_RESOLVE:=1}"
 : "${RULES_COMPILE_JOBS:=}"
-SINGBOX_RULE_SET_SOURCE_VERSION_CACHE="${SINGBOX_RULE_SET_SOURCE_VERSION_CACHE:-}"
 
 is_positive_integer() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; [ "$1" -gt 0 ]; }
 
@@ -22,38 +21,12 @@ detect_compile_jobs() {
   printf '%s' "$cpus"
 }
 
-singbox_rule_set_source_version_for_release() {
-  local v="${1#v}" major minor rest
-  major="${v%%.*}"; rest="${v#*.}"
-  if [ "$rest" = "$v" ]; then minor=0; else minor="${rest%%.*}"; fi
-  major="${major//[^0-9]/}"; minor="${minor//[^0-9]/}"; major="${major:-0}"; minor="${minor:-0}"
-  if [ "$major" -gt 1 ]; then printf '5'
-  elif [ "$major" -lt 1 ]; then printf '1'
-  elif [ "$minor" -ge 14 ]; then printf '5'
-  elif [ "$minor" -ge 13 ]; then printf '4'
-  elif [ "$minor" -ge 11 ]; then printf '3'
-  elif [ "$minor" -ge 10 ]; then printf '2'
-  else printf '1'; fi
-}
-
-detect_singbox_rule_set_source_version() {
-  if [ -n "${SINGBOX_RULE_SET_VERSION:-}" ]; then printf '%s' "$SINGBOX_RULE_SET_VERSION"; return 0; fi
-  if [ -n "$SINGBOX_RULE_SET_SOURCE_VERSION_CACHE" ]; then printf '%s' "$SINGBOX_RULE_SET_SOURCE_VERSION_CACHE"; return 0; fi
-  local line
-  if line="$(sing-box version 2>/dev/null | head -n 1)" && [ -n "$line" ]; then
-    SINGBOX_RULE_SET_SOURCE_VERSION_CACHE="$(singbox_rule_set_source_version_for_release "${line##* }")"
-  else
-    SINGBOX_RULE_SET_SOURCE_VERSION_CACHE="4"
-  fi
-  printf '%s' "$SINGBOX_RULE_SET_SOURCE_VERSION_CACHE"
-}
-
 normalize_custom_domain_source() { python3 "$ROOT/scripts/tools/export-domain-rules.py" normalize-classical "$1" "$2"; }
 render_surge_domain_ruleset_from_rules() { python3 "$ROOT/scripts/tools/export-domain-rules.py" surge-list "$1" "$2"; }
 render_quanx_domain_ruleset_from_rules() { python3 "$ROOT/scripts/tools/export-domain-rules.py" quanx-list "$1" "$2" "$3"; }
 render_egern_domain_ruleset_from_rules() { python3 "$ROOT/scripts/tools/export-domain-rules.py" egern-yaml "$1" "$2"; }
 render_domain_rule_dir_to_text_platform_dirs() { python3 "$ROOT/scripts/tools/export-domain-rules.py" text-platform-dirs "$1" "$2" "$3" "$4"; }
-build_domain_json_from_rules() { SINGBOX_RULE_SET_VERSION="${SINGBOX_RULE_SET_VERSION:-4}" python3 "$ROOT/scripts/tools/export-domain-rules.py" singbox-json "$1" "$2"; }
+build_domain_json_from_rules() { python3 "$ROOT/scripts/tools/export-domain-rules.py" singbox-json "$1" "$2"; }
 build_mihomo_domain_text_from_rules() { python3 "$ROOT/scripts/tools/export-domain-rules.py" mihomo-text "$1" "$2"; }
 
 stage_domain_canonical_rules() {
@@ -92,15 +65,15 @@ compile_domain_singbox_json_dir() { _compile_binary_dir "$1" "$2" "$3" '*.json' 
 compile_domain_mihomo_text_dir() { _compile_binary_dir "$1" "$2" "$3" '*.mihomo.txt' '.mihomo.txt' mihomo-domain mrs "mihomo domain compile"; }
 
 build_domain_artifacts_from_rule_dir() {
-  local rule_dir="$1" tmp_dir="$2" singbox_dir="$3" mihomo_dir="$4" mihomo_txt jobs built=0 skipped=0
+  local rule_dir="$1" tmp_dir="$2" singbox_dir="$3" mihomo_dir="$4" json_file base jobs built=0 skipped=0
   ensure_sing_box
   rm -rf "$singbox_dir" "$mihomo_dir" "$tmp_dir"; mkdir -p "$singbox_dir" "$mihomo_dir" "$tmp_dir"
-  SINGBOX_RULE_SET_VERSION="$(detect_singbox_rule_set_source_version)" \
-    python3 "$ROOT/scripts/tools/export-domain-rules.py" binary-input-dir "$rule_dir" "$tmp_dir"
+  python3 "$ROOT/scripts/tools/export-domain-rules.py" binary-input-dir "$rule_dir" "$tmp_dir"
   jobs="$(detect_compile_jobs)"
-  for mihomo_txt in "$tmp_dir"/*.mihomo.txt; do
-    if [ ! -f "$mihomo_txt" ]; then continue; fi
-    if [ -s "$mihomo_txt" ]; then built=$((built + 1)); else skipped=$((skipped + 1)); fi
+  for json_file in "$tmp_dir"/*.json; do
+    if [ ! -f "$json_file" ]; then continue; fi
+    base="$(basename "$json_file" .json)"
+    if [ -s "$tmp_dir/$base.mihomo.txt" ]; then built=$((built + 1)); else skipped=$((skipped + 1)); fi
   done
   echo "domain binary compile jobs: $jobs"
   compile_domain_singbox_json_dir "$tmp_dir" "$singbox_dir" "$jobs"
@@ -138,7 +111,7 @@ render_ip_plain_to_quanx_list() {
 }
 
 render_ip_plain_to_egern_yaml() { python3 "$ROOT/scripts/tools/normalize-ip-rules.py" render-egern "$1" "$2"; }
-build_ip_json_from_plain() { SINGBOX_RULE_SET_VERSION="${SINGBOX_RULE_SET_VERSION:-4}" python3 "$ROOT/scripts/tools/normalize-ip-rules.py" singbox-json "$1" "$2"; }
+build_ip_json_from_plain() { python3 "$ROOT/scripts/tools/normalize-ip-rules.py" singbox-json "$1" "$2"; }
 
 compile_ip_binary_dirs() {
   _compile_binary_dir "$1" "$2" "$4" '*.json' '.json' sing-box srs "sing-box IP compile" || return 1
@@ -155,16 +128,15 @@ build_ip_artifacts_from_plain_dir() {
 }
 
 build_ip_artifacts_from_surge_dir() {
-  local surge_dir="$1" tmp_dir="$2" singbox_dir="$3" mihomo_dir="$4" list base plain_txt source_version jobs
+  local surge_dir="$1" tmp_dir="$2" singbox_dir="$3" mihomo_dir="$4" list base plain_txt jobs
   ensure_sing_box; ensure_mihomo
   rm -rf "$singbox_dir" "$mihomo_dir" "$tmp_dir"; mkdir -p "$singbox_dir" "$mihomo_dir" "$tmp_dir"
-  source_version="$(detect_singbox_rule_set_source_version)"
   for list in "$surge_dir"/*.list; do
     if [ ! -f "$list" ]; then continue; fi
     base="$(basename "$list" .list)"; plain_txt="$tmp_dir/$base.txt"
     normalize_ip_surge_list_to_plain "$list" "$plain_txt"
     if [ ! -s "$plain_txt" ]; then echo "skipping empty IP list: $base" >&2; continue; fi
-    SINGBOX_RULE_SET_VERSION="$source_version" build_ip_json_from_plain "$plain_txt" "$tmp_dir/$base.json"
+    build_ip_json_from_plain "$plain_txt" "$tmp_dir/$base.json"
   done
   jobs="$(detect_compile_jobs)"
   echo "IP binary compile jobs: $jobs"

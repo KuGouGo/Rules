@@ -3,18 +3,24 @@ import unittest
 from pathlib import Path
 
 import _paths
+from domain_publish_policy import filter_geo_not_cn_against_cn
 from domain_rules import (
+    DlcRule,
     ParsedDomainRule,
     capability_supports_domain_rule,
     compact_domain_rules,
     domain_value_errors,
+    expand_regex_to_domain_rules,
     glob_wildcards_from_regex,
     has_suffix_ancestor,
+    load_dlc_tree,
     mihomo_wildcard_from_regex,
     normalize_domain_value,
     parse_classical_domain_file,
     render_classical_domain_lines,
+    render_mihomo_domain_entry,
     strip_inline_comment,
+    to_ascii_domain,
 )
 from platform_capabilities import load_platform_capabilities
 
@@ -249,6 +255,79 @@ class DomainRulesTest(unittest.TestCase):
         self.assertFalse(capability_supports_domain_rule(surge_cap, "DOMAIN-REGEX", r"^example-regex$"))
         self.assertTrue(capability_supports_domain_rule(quanx_cap, "DOMAIN-REGEX", r"^(?:[^.]+\.)+lan$"))
         self.assertFalse(capability_supports_domain_rule(quanx_cap, "DOMAIN-REGEX", r"^Foo\."))
+
+    def test_expand_regex_and_re2_validation(self):
+        self.assertEqual(
+            expand_regex_to_domain_rules(r"(^|\.)foo\.(com|net)$"),
+            [("DOMAIN-SUFFIX", "foo.com"), ("DOMAIN-SUFFIX", "foo.net")],
+        )
+        self.assertEqual(
+            expand_regex_to_domain_rules(r"^foo\.bar$"),
+            [("DOMAIN", "foo.bar")],
+        )
+        self.assertEqual(
+            expand_regex_to_domain_rules(r"^a[1-3]\.x\.com$"),
+            [("DOMAIN", "a1.x.com"), ("DOMAIN", "a2.x.com"), ("DOMAIN", "a3.x.com")],
+        )
+        self.assertIsNone(expand_regex_to_domain_rules(r"(^|\.)foo[0-9]{3}\.com$", cap=256))
+        self.assertEqual(mihomo_wildcard_from_regex(r"^time\.[^\.]+\.com$"), "time.*.com")
+
+        caps = load_platform_capabilities().platforms
+        surge_cap = caps["surge"].domain
+        mihomo_cap = caps["mihomo"].domain
+        self.assertTrue(capability_supports_domain_rule(surge_cap, "DOMAIN-REGEX", r"(^|\.)foo\.(com|net)$"))
+        self.assertTrue(capability_supports_domain_rule(mihomo_cap, "DOMAIN-REGEX", r"^foo\.bar$"))
+        self.assertEqual(
+            render_mihomo_domain_entry("DOMAIN-REGEX", r"(^|\.)foo\.(com|net)$", mihomo_cap.rule_mappings, mihomo_cap.unsupported_kinds),
+            ["+.foo.com", "+.foo.net"],
+        )
+        self.assertEqual(
+            render_classical_domain_lines(
+                [ParsedDomainRule("DOMAIN-REGEX", r"(^|\.)foo\.(com|net)$", 1), ParsedDomainRule("DOMAIN-REGEX", r"^foo\.bar$", 2)],
+                surge_cap.rule_mappings,
+                surge_cap.unsupported_kinds,
+            ),
+            ["DOMAIN-SUFFIX,foo.com", "DOMAIN-SUFFIX,foo.net", "DOMAIN,foo.bar"],
+        )
+
+        for bad_re2 in (r"^(?=a)foo\.com$", r"^(a)\1\.com$"):
+            errs = domain_value_errors("DOMAIN-REGEX", bad_re2, require_canonical=True)
+            self.assertTrue(any("RE2" in e for e in errs), (bad_re2, errs))
+
+        self.assertTrue(domain_value_errors("DOMAIN-REGEX", r"^Foo\.com$", require_canonical=True, require_lowercase_regex=True))
+        self.assertEqual(domain_value_errors("DOMAIN-REGEX", r"^foo\D\.com$", require_canonical=True, require_lowercase_regex=True), [])
+
+    def test_compact_drops_suffix_covered_expandable_regex(self):
+        rules = [
+            ParsedDomainRule("DOMAIN-SUFFIX", "b.com", 1),
+            ParsedDomainRule("DOMAIN-REGEX", r"^(?:[^.]+\.)*b\.com$", 2),
+        ]
+        compacted, removed = compact_domain_rules(rules)
+        self.assertEqual(removed, 1)
+        self.assertEqual([r.text for r in compacted], ["DOMAIN-SUFFIX,b.com"])
+
+    def test_m4_geo_not_cn_subtraction_preserves_narrower_override(self):
+        cn_rules = [DlcRule("DOMAIN-SUFFIX", "ccb.com", frozenset())]
+        not_cn_rules = [
+            DlcRule("DOMAIN-SUFFIX", "ccb.com", frozenset()),
+            DlcRule("DOMAIN-SUFFIX", "ru.ccb.com", frozenset()),
+            DlcRule("DOMAIN-SUFFIX", "example.org", frozenset()),
+        ]
+        filtered = filter_geo_not_cn_against_cn(not_cn_rules, cn_rules)
+        self.assertEqual([(r.kind, r.value) for r in filtered], [("DOMAIN-SUFFIX", "ru.ccb.com"), ("DOMAIN-SUFFIX", "example.org")])
+
+    def test_m5_l1_l5_idna_numeric_tld_and_dlc_hash_in_regex(self):
+        self.assertIsNone(to_ascii_domain("straße.de"))
+        self.assertIsNone(to_ascii_domain("foo\u200dbar.example"))
+        self.assertTrue(domain_value_errors("DOMAIN-KEYWORD", "谷歌", require_canonical=True))
+        self.assertTrue(domain_value_errors("DOMAIN", "1.2.3.4", require_canonical=True))
+        self.assertTrue(domain_value_errors("DOMAIN-SUFFIX", "123", require_canonical=True, allow_single_label_suffix=True))
+
+        with tempfile.TemporaryDirectory() as td:
+            data = Path(td)
+            (data / "sample").write_text("regexp:^foo#bar$ # trailing comment\n", encoding="utf-8")
+            direct, _, _ = load_dlc_tree(data)
+            self.assertEqual(direct["sample"][0].value, r"^foo#bar$")
 
 
 if __name__ == "__main__":
