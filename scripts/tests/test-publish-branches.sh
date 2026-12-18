@@ -39,9 +39,8 @@ for branch in "${BRANCHES[@]}"; do
     mihomo) extension=.mrs ;;
   esac
   grep -F "\`$extension\`" "$template" >/dev/null
-  grep -F '[主 README](https://github.com/KuGouGo/Rules/blob/main/README.md)' "$template" >/dev/null
   grep -F '[LICENSE](https://github.com/KuGouGo/Rules/blob/main/LICENSE)' "$template" >/dev/null
-  grep -F '[THIRD_PARTY_NOTICES](https://github.com/KuGouGo/Rules/blob/main/THIRD_PARTY_NOTICES.md)' "$template" >/dev/null
+  grep -F '[主 README 的许可与来源](https://github.com/KuGouGo/Rules/blob/main/README.md#许可与来源)' "$template" >/dev/null
   grep -F 'v2fly/domain-list-community' "$template" >/dev/null
   grep -F 'https://github.com/v2fly/domain-list-community/blob/master/LICENSE' "$template" >/dev/null
 done
