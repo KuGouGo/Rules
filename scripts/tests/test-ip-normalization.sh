@@ -359,13 +359,11 @@ cat > "$TMP_DIR/process-upstreams.json" <<'JSON'
   "asn_discovery": {
     "apple": {
       "include": ["^APPLE-AS"],
-      "exclude": ["HOSTMYAPPLE"],
-      "max_auto_add": 2
+      "exclude": ["HOSTMYAPPLE"]
     },
     "google": {
       "include": ["^GOOGLE-AS"],
-      "exclude": [],
-      "max_auto_add": 2
+      "exclude": []
     }
   },
   "cn_exclude_registry_asns": [132203],
@@ -402,7 +400,7 @@ cat > "$TMP_DIR/proc-non-off.cidr.txt" <<'CIDRS'
 2001:db8:10::/47
 CIDRS
 
-# official CN includes 198.51.100.0/25 (must be preserved even though AS132203 is excluded from non-official)
+# official CN includes 198.51.100.0/25 (also excluded after union because AS132203 is in cn_exclude_registry_asns)
 cat > "$TMP_DIR/proc-off.cidr.txt" <<'CIDRS'
 198.51.100.0/25
 CIDRS
@@ -424,7 +422,12 @@ if ! grep -Fq "iptoasn snapshot health gate: iptoasn-ipv4 lines=4/4" "$TMP_DIR/p
   cat "$TMP_DIR/proc.stdout" >&2
   exit 1
 fi
-if ! grep -Fq "asn groups effective: apple seed=1 discovered=1 effective=2" "$TMP_DIR/proc.stdout"; then
+if ! grep -Fq "::warning::ASN discovery candidate for apple: AS6185 APPLE-AS2" "$TMP_DIR/proc.stdout"; then
+  echo "test failed: process-iptoasn missing candidate warning" >&2
+  cat "$TMP_DIR/proc.stdout" >&2
+  exit 1
+fi
+if ! grep -Fq "asn groups effective: apple seed=1 discovered=0 effective=1" "$TMP_DIR/proc.stdout"; then
   echo "test failed: process-iptoasn missing effective ASN summary" >&2
   cat "$TMP_DIR/proc.stdout" >&2
   exit 1
@@ -432,12 +435,12 @@ fi
 
 assert_file_content \
   "$TMP_DIR/proc-groups/cn.cidr.txt" \
-  $'198.51.100.0/25\n198.51.101.0/24\n203.0.113.0/25\n2001:db8:11::/48'
-# Apple had 203.0.113.0/24 (AS714) + 203.0.114.0/24 (discovered AS6185) + 2001:db8:20::/48;
-# CN had 203.0.113.0/25 so Apple must have 203.0.113.128/25 + 203.0.114.0/24 + 2001:db8:20::/48 (zero CN overlap)
+  $'198.51.101.0/24\n203.0.113.0/25\n2001:db8:11::/48'
+# Apple seed AS714 had 203.0.113.0/24 + 2001:db8:20::/48 (candidate AS6185 is report-only);
+# CN had 203.0.113.0/25 so Apple must have 203.0.113.128/25 + 2001:db8:20::/48 (zero CN overlap)
 assert_file_content \
   "$TMP_DIR/proc-groups/apple.cidr.txt" \
-  $'203.0.113.128/25\n203.0.114.0/24\n2001:db8:20::/48'
+  $'203.0.113.128/25\n2001:db8:20::/48'
 assert_file_content \
   "$TMP_DIR/proc-groups/google.cidr.txt" \
   $'10.2.4.0/24\n2001:db8:30::/48'
@@ -445,8 +448,8 @@ assert_file_content \
 python3 - "$TMP_DIR/proc-effective.json" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1], encoding="utf-8"))
-assert data["groups"]["apple"] == {"seed": [714], "discovered": [6185], "effective": [714, 6185]}
-assert data["groups"]["google"] == {"seed": [15169], "discovered": [], "effective": [15169]}
+assert data["groups"]["apple"] == {"seed": [714], "discovered": [], "candidates": [6185], "effective": [714]}
+assert data["groups"]["google"] == {"seed": [15169], "discovered": [], "candidates": [], "effective": [15169]}
 PY
 
 # Health gate failure on truncated snapshot

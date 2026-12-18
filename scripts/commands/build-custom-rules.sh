@@ -51,15 +51,14 @@ if [ -f "$ARTIFACT_ROOT/domain/rule-manifest.json" ]; then
   UPSTREAM_DOMAIN_NAMES="$(python3 "$ROOT/scripts/tools/lint-custom-rules.py" --manifest-names "$ARTIFACT_ROOT/domain/rule-manifest.json")"
 fi
 
+UPSTREAM_IP_NAMES="$(python3 "$ROOT/scripts/tools/lint-config.py" --dump-ip-artifacts | tr ' ' '\n')"
+
 is_upstream_output() {
   local base="$1" sec="$2"
   if [ "$sec" = "domain" ]; then
     [ -n "$UPSTREAM_DOMAIN_NAMES" ] && grep -Fxq "$base" <<< "$UPSTREAM_DOMAIN_NAMES"
   else
-    case "$base" in
-      cn|apple|facebook|google|netflix|twitter) return 0 ;;
-      *) return 1 ;;
-    esac
+    [ -n "$UPSTREAM_IP_NAMES" ] && grep -Fxq "$base" <<< "$UPSTREAM_IP_NAMES"
   fi
 }
 

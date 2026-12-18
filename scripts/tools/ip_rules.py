@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import gzip
 import socket
 from bisect import bisect_right
+from collections.abc import Iterator
 from pathlib import Path
 
 IP_RULE_TYPES = {"IP-CIDR", "IP-CIDR6"}
@@ -207,3 +209,16 @@ def parse_classical_ip_intervals(path: Path, *, require_canonical: bool = True) 
         seen[canonical] = line_no
         rows.append((kind, ver, s, e, canonical, line_no))
     return rows, errors
+
+
+def iter_iptoasn_rows(path: Path) -> Iterator[tuple[int, bytes, bytes, bytes, bytes | None, bytes]]:
+    """Stream iptoasn TSV (or .gz) rows as (row_no, start_b, end_b, asn_b, desc_b, line_b)."""
+    fh = gzip.open(path, "rb") if path.suffix == ".gz" else path.open("rb")
+    with fh:
+        for row_no, raw_line in enumerate(fh, start=1):
+            line = raw_line.rstrip(b"\r\n")
+            parts = line.split(b"\t", 4)
+            if len(parts) < 3:
+                raise ValueError(f"{path}:{row_no} malformed iptoasn row: {line.decode('utf-8', 'replace').strip()!r}")
+            desc = parts[4].strip() if len(parts) >= 5 else None
+            yield row_no, parts[0].strip(), parts[1].strip(), parts[2].strip(), desc, line

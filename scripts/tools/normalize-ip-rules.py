@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-import gzip
+import functools
 import importlib.util
 import json
 import os
@@ -12,29 +12,38 @@ import tempfile
 from pathlib import Path
 
 from common_utils import atomic_write_text
-from ip_rules import UPSTREAM_MIN_PREFIX, collapse_cidr_strings, intervals_to_cidrs, merge_intervals, parse_cidr_interval, parse_classical_ip_intervals, subtract_intervals
+from ip_rules import (
+    UPSTREAM_MIN_PREFIX,
+    collapse_cidr_strings,
+    intervals_to_cidrs,
+    iter_iptoasn_rows,
+    merge_intervals,
+    parse_cidr_interval,
+    parse_classical_ip_intervals,
+    subtract_intervals,
+)
 from platform_capabilities import load_platform_capabilities
 
-PLATFORMS = load_platform_capabilities().platforms
 _AF4, _AF6 = socket.AF_INET, socket.AF_INET6
+
+
+@functools.cache
+def _platforms():
+    return load_platform_capabilities().platforms
 
 
 def _singbox_version() -> int:
     raw = os.environ.get("SINGBOX_RULE_SET_VERSION")
-    if raw is None: return 4
-    try: return int(raw)
-    except ValueError: raise SystemExit(f"invalid SINGBOX_RULE_SET_VERSION environment value: {raw!r}")
-
-
-SINGBOX_RULE_SET_VERSION = _singbox_version()
+    if raw is None:
+        return 4
+    try:
+        return int(raw)
+    except ValueError:
+        raise SystemExit(f"invalid SINGBOX_RULE_SET_VERSION environment value: {raw!r}")
 
 
 def _write_lines(lines: list[str], output_file: Path) -> None:
     atomic_write_text(output_file, ("\n".join(lines) + "\n") if lines else "")
-
-
-def _open_raw_stream(path: Path):
-    return gzip.open(path, "rb") if path.suffix == ".gz" else path.open("rb")
 
 
 def _load_discover_module():
@@ -119,19 +128,14 @@ def _iptoasn_endpoint(raw: bytes, source: Path) -> tuple[int, int]:
 def _scan_iptoasn(path: Path, asn_map: dict[bytes, str]) -> dict[str, tuple[list[tuple[int, int]], list[tuple[int, int]]]]:
     out: dict[str, tuple[list[tuple[int, int]], list[tuple[int, int]]]] = {n: ([], []) for n in set(asn_map.values())}
     asn_get = asn_map.get
-    with _open_raw_stream(path) as fh:
-        for row_no, raw_line in enumerate(fh, start=1):
-            line = raw_line.rstrip(b"\r\n")
-            parts = line.split(b"\t", 3)
-            if len(parts) < 3:
-                raise ValueError(f"{path}:{row_no} malformed iptoasn row: {line.decode('utf-8', 'replace').strip()!r}")
-            if (group := asn_get(parts[2]) or asn_get(parts[2].strip())) is None:
-                continue
-            v1, s = _iptoasn_endpoint(parts[0].strip(), path)
-            v2, e = _iptoasn_endpoint(parts[1].strip(), path)
-            if v1 != v2 or s > e:
-                raise ValueError(f"{path}:{row_no} mixed address family in range: {line.decode('utf-8', 'replace').strip()}")
-            (out[group][0] if v1 == 4 else out[group][1]).append((s, e))
+    for row_no, start_b, end_b, asn_b, _, line in iter_iptoasn_rows(path):
+        if (group := asn_get(asn_b)) is None:
+            continue
+        v1, s = _iptoasn_endpoint(start_b, path)
+        v2, e = _iptoasn_endpoint(end_b, path)
+        if v1 != v2 or s > e:
+            raise ValueError(f"{path}:{row_no} mixed address family in range: {line.decode('utf-8', 'replace').strip()}")
+        (out[group][0] if v1 == 4 else out[group][1]).append((s, e))
     return out
 
 
@@ -221,77 +225,50 @@ def process_iptoasn(
 
     desc_cache: dict[bytes, bool] = {}
     matched_asns: set[bytes] = set()
-    uncollected_asns: set[bytes] = set()
     by_asn: dict[bytes, set[bytes]] = {}
     asn_intervals: dict[bytes, tuple[list[tuple[int, int]], list[tuple[int, int]]]] = {}
 
     for snap_name, snap_path, min_lines, min_bytes, family, exp_ver in parsed_snaps:
         raw_bytes = snap_path.stat().st_size
         lines = 0
-        with _open_raw_stream(snap_path) as fh:
-            for row_no, raw_line in enumerate(fh, start=1):
-                lines = row_no
-                line = raw_line.rstrip(b"\r\n")
-                parts = line.split(b"\t", 4)
-                if len(parts) < 3:
-                    raise ValueError(f"{snap_path}:{row_no} malformed iptoasn row: {line.decode('utf-8', 'replace').strip()!r}")
-                asn = parts[2].strip()
-                hit = False
-                if len(parts) >= 5 and asn != b"0" and search is not None:
-                    desc = parts[4].strip()
-                    cached = desc_cache.get(desc)
-                    if cached is None:
-                        cached = search(desc.decode("utf-8", "replace")) is not None
-                        desc_cache[desc] = cached
-                    hit = cached
-                    if hit:
-                        matched_asns.add(asn)
-                    if (dset := by_asn.get(asn)) is None:
-                        by_asn[asn] = {desc}
-                    else:
-                        dset.add(desc)
-                if asn in always_collect or hit or asn in matched_asns:
-                    v1, s = _iptoasn_endpoint(parts[0].strip(), snap_path)
-                    v2, e = _iptoasn_endpoint(parts[1].strip(), snap_path)
-                    if v1 != v2 or s > e:
-                        raise ValueError(f"{snap_path}:{row_no} mixed address family in range: {line.decode('utf-8', 'replace').strip()}")
-                    if exp_ver is not None and v1 != exp_ver:
-                        raise ValueError(f"{snap_path}:{row_no} unexpected IPv{v1} range in {family} snapshot: {line.decode('utf-8', 'replace').strip()}")
-                    pair = asn_intervals.get(asn)
-                    if pair is None:
-                        pair = ([], [])
-                        asn_intervals[asn] = pair
-                    pair[0 if v1 == 4 else 1].append((s, e))
-                elif asn != b"0":
-                    uncollected_asns.add(asn)
+        for row_no, start_b, end_b, asn, desc, line in iter_iptoasn_rows(snap_path):
+            lines = row_no
+            if desc is not None and asn != b"0" and search is not None:
+                cached = desc_cache.get(desc)
+                if cached is None:
+                    cached = search(desc.decode("utf-8", "replace")) is not None
+                    desc_cache[desc] = cached
+                if cached:
+                    matched_asns.add(asn)
+                if (dset := by_asn.get(asn)) is None:
+                    by_asn[asn] = {desc}
+                else:
+                    dset.add(desc)
+            if asn in always_collect:
+                v1, s = _iptoasn_endpoint(start_b, snap_path)
+                v2, e = _iptoasn_endpoint(end_b, snap_path)
+                if v1 != v2 or s > e:
+                    raise ValueError(f"{snap_path}:{row_no} mixed address family in range: {line.decode('utf-8', 'replace').strip()}")
+                if exp_ver is not None and v1 != exp_ver:
+                    raise ValueError(f"{snap_path}:{row_no} unexpected IPv{v1} range in {family} snapshot: {line.decode('utf-8', 'replace').strip()}")
+                pair = asn_intervals.get(asn)
+                if pair is None:
+                    pair = ([], [])
+                    asn_intervals[asn] = pair
+                pair[0 if v1 == 4 else 1].append((s, e))
         print(f"iptoasn snapshot health gate: {snap_name} lines={lines}/{min_lines} bytes={raw_bytes}/{min_bytes}")
         if lines < min_lines or raw_bytes < min_bytes:
             raise ValueError(f"iptoasn snapshot health gate failed: {snap_name}")
 
     descriptions = {a.decode("ascii"): {d.decode("utf-8", "replace") for d in by_asn[a]} for a in matched_asns}
     groups = {
-        g: ({"seed": sorted(s), "discovered": [], "effective": sorted(s)} if g not in discovery else discover_group(s, discovery[g], descriptions))
+        g: (
+            {"seed": sorted(s), "discovered": [], "candidates": [], "effective": sorted(s)}
+            if g not in discovery
+            else discover_group(s, discovery[g], descriptions, group_name=g)
+        )
         for g, s in asn_groups.items()
     }
-    need_rescan = {str(a).encode("ascii") for g in groups.values() for a in g["discovered"]} & uncollected_asns
-    if need_rescan:
-        for asn_b in need_rescan:
-            asn_intervals[asn_b] = ([], [])
-        for _, snap_path, _, _, family, exp_ver in parsed_snaps:
-            with _open_raw_stream(snap_path) as fh:
-                for row_no, raw_line in enumerate(fh, start=1):
-                    line = raw_line.rstrip(b"\r\n")
-                    parts = line.split(b"\t", 3)
-                    asn = parts[2].strip()
-                    if asn not in need_rescan:
-                        continue
-                    v1, s = _iptoasn_endpoint(parts[0].strip(), snap_path)
-                    v2, e = _iptoasn_endpoint(parts[1].strip(), snap_path)
-                    if v1 != v2 or s > e:
-                        raise ValueError(f"{snap_path}:{row_no} mixed address family in range: {line.decode('utf-8', 'replace').strip()}")
-                    if exp_ver is not None and v1 != exp_ver:
-                        raise ValueError(f"{snap_path}:{row_no} unexpected IPv{v1} range in {family} snapshot: {line.decode('utf-8', 'replace').strip()}")
-                    asn_intervals[asn][0 if v1 == 4 else 1].append((s, e))
     for g in sorted(groups):
         e = groups[g]
         print(f"asn groups effective: {g} seed={len(e['seed'])} discovered={len(e['discovered'])} effective={len(e['effective'])}")
@@ -304,11 +281,13 @@ def process_iptoasn(
     ex_v4_m, ex_v6_m = merge_intervals(ex_v4), merge_intervals(ex_v6)
 
     non_off_v4, non_off_v6 = _read_cidr_files(non_official_cn)
-    filt_v4 = subtract_intervals(merge_intervals(non_off_v4), ex_v4_m)
-    filt_v6 = subtract_intervals(merge_intervals(non_off_v6), ex_v6_m)
     off_v4, off_v6 = _read_cidr_files(official_cn)
-    cn_v4 = merge_intervals(filt_v4 + off_v4)
-    cn_v6 = merge_intervals(filt_v6 + off_v6)
+    cn_v4_before = merge_intervals(non_off_v4 + off_v4)
+    cn_v6_before = merge_intervals(non_off_v6 + off_v6)
+    cn_v4 = subtract_intervals(cn_v4_before, ex_v4_m)
+    cn_v6 = subtract_intervals(cn_v6_before, ex_v6_m)
+    removed_cn_v4 = sum(e - s + 1 for s, e in cn_v4_before) - sum(e - s + 1 for s, e in cn_v4)
+    print(f"cn registry ASN exclusion: removed {removed_cn_v4} IPv4 addresses")
     _write_lines(intervals_to_cidrs(cn_v4, 4) + intervals_to_cidrs(cn_v6, 6), cn_output)
 
     group_output_dir.mkdir(parents=True, exist_ok=True)
@@ -316,13 +295,20 @@ def process_iptoasn(
         eff = groups[g]["effective"]
         gv4, gv6 = [], []
         for asn_num in eff:
-            if pair := asn_intervals.get(str(asn_num).encode("ascii")):
-                gv4.extend(pair[0]); gv6.extend(pair[1])
+            pair = asn_intervals.get(str(asn_num).encode("ascii"))
+            if not pair or (not pair[0] and not pair[1]):
+                print(f"::warning::seed ASN AS{asn_num} in group {g} returned 0 rows")
+                continue
+            gv4.extend(pair[0]); gv6.extend(pair[1])
         if not gv4 and not gv6:
             asns_str = " ".join(str(a) for a in eff)
             raise ValueError(f"iptoasn group {g} produced no prefixes (ASNs: {asns_str})")
-        rem_v4 = subtract_intervals(merge_intervals(gv4), cn_v4)
+        gv4_m = merge_intervals(gv4)
+        rem_v4 = subtract_intervals(gv4_m, cn_v4)
         rem_v6 = subtract_intervals(merge_intervals(gv6), cn_v6)
+        removed_group_v4 = sum(e - s + 1 for s, e in gv4_m) - sum(e - s + 1 for s, e in rem_v4)
+        if removed_group_v4 > 0:
+            print(f"asn group {g}: CN subtraction removed {removed_group_v4} IPv4 addresses")
         if not rem_v4 and not rem_v6:
             asns_str = " ".join(str(a) for a in eff)
             raise ValueError(f"iptoasn group {g} produced no prefixes after CN subtraction (ASNs: {asns_str})")
@@ -330,7 +316,7 @@ def process_iptoasn(
 
 
 def _write_classical_cidrs(cidrs: list[str], output_file: Path, platform: str, append_no_resolve: bool = True, policy_tag: str | None = None) -> None:
-    cap = PLATFORMS[platform].ip
+    cap = _platforms()[platform].ip
     if cap.format != "classical" or cap.compiler != "none":
         raise ValueError(f"unsupported {platform} IP renderer implementation")
     m4, m6 = cap.mapping_for("IP-CIDR"), cap.mapping_for("IP-CIDR6")
@@ -344,7 +330,7 @@ def _write_classical_cidrs(cidrs: list[str], output_file: Path, platform: str, a
 
 
 def _write_egern_cidrs(cidrs: list[str], output_file: Path) -> None:
-    cap = PLATFORMS["egern"].ip
+    cap = _platforms()["egern"].ip
     if cap.format != "yaml" or cap.compiler != "none":
         raise ValueError("unsupported egern IP renderer implementation")
     m4, m6, secs = cap.mapping_for("IP-CIDR"), cap.mapping_for("IP-CIDR6"), {}
@@ -355,12 +341,12 @@ def _write_egern_cidrs(cidrs: list[str], output_file: Path) -> None:
 
 
 def _write_singbox_cidrs(cidrs: list[str], output_file: Path, source_label: Path) -> None:
-    cap = PLATFORMS["sing-box"].ip
+    cap = _platforms()["sing-box"].ip
     if cap.format != "binary" or cap.compiler != "sing-box" or {cap.mapping_for("IP-CIDR"), cap.mapping_for("IP-CIDR6")} != {"ip_cidr"}:
         raise ValueError("unsupported sing-box IP renderer implementation")
     if not cidrs:
         raise ValueError(f"no CIDR entries in sing-box JSON input: {source_label}")
-    atomic_write_text(output_file, json.dumps({"version": SINGBOX_RULE_SET_VERSION, "rules": [{"ip_cidr": cidrs}]}, separators=(",", ":")))
+    atomic_write_text(output_file, json.dumps({"version": _singbox_version(), "rules": [{"ip_cidr": cidrs}]}, separators=(",", ":")))
 
 
 def _write_canonical_cidrs(cidrs: list[str], output_file: Path) -> None:

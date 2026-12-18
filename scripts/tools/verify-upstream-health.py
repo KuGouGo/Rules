@@ -36,7 +36,7 @@ def main() -> int:
             if invalid: errors.append(f"{invalid} normalized entries are not IP networks")
             if versions != expected: errors.append(f"address family {pol['family']} not satisfied; found {sorted(versions)}")
     print(json.dumps({"source": a.name, "status": "ok" if not errors else "semantic_regression", "raw_bytes": raw_bytes, "entries": len(entries), "errors": errors}, sort_keys=True))
-    if errors and pol["requirement"] == "required":
+    if errors:
         print(f"required upstream {a.name} failed health: {'; '.join(errors)}", file=sys.stderr); return 1
     return 0
 

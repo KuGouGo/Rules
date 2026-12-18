@@ -28,7 +28,11 @@ MIN_DOMAIN_RULES_PROXY="${MIN_DOMAIN_RULES_PROXY:-15000}"
 MIN_DOMAIN_RULES_PRIVATE="${MIN_DOMAIN_RULES_PRIVATE:-50}"
 MIN_DOMAIN_ARTIFACT_FILES="${MIN_DOMAIN_ARTIFACT_FILES:-40}"
 MAX_DOMAIN_ARTIFACT_FILES="${MAX_DOMAIN_ARTIFACT_FILES:-90}"
-MIN_IP_ARTIFACT_FILES="${MIN_IP_ARTIFACT_FILES:-9}"
+if [ -z "${MIN_IP_ARTIFACT_FILES:-}" ]; then
+  _upstream_ip_count="$(python3 "$ROOT/scripts/tools/lint-config.py" --dump-ip-artifacts | wc -w | tr -d ' ')"
+  _custom_ip_count="$(find "$ROOT/sources/custom/ip" -maxdepth 1 -type f -name '*.list' 2>/dev/null | wc -l | tr -d ' ')"
+  MIN_IP_ARTIFACT_FILES=$((_upstream_ip_count + _custom_ip_count))
+fi
 
 print_section() { printf '\n=== %s ===\n' "$1"; }
 

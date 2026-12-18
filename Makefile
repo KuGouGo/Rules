@@ -43,6 +43,7 @@ lint-shell:
 
 lint-python:
 	python3 -m py_compile $(PYTHON_TOOLS)
+	python3 scripts/tools/lint-python-compat.py
 
 lint-config:
 	python3 scripts/tools/lint-config.py

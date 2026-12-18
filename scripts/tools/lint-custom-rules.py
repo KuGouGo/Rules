@@ -84,6 +84,53 @@ def find_ip_conflicts(rules: list[LocatedRule]) -> list[tuple[LocatedRule, Locat
     return conflicts
 
 
+def find_cross_file_domain_overlaps(rules: list[LocatedRule]) -> list[tuple[LocatedRule, LocatedRule]]:
+    exact_seen: dict[tuple[str, str], LocatedRule] = {}
+    sfx_by_val: dict[str, list[LocatedRule]] = defaultdict(list)
+    for r in rules:
+        if r.text.startswith("DOMAIN-SUFFIX,"):
+            sfx_by_val[r.value].append(r)
+    overlaps: list[tuple[LocatedRule, LocatedRule]] = []
+    for r in rules:
+        key = (r.text.split(",", 1)[0], r.value)
+        prev = exact_seen.get(key)
+        if prev is not None and prev.file != r.file:
+            overlaps.append((r, prev))
+        elif prev is None:
+            exact_seen[key] = r
+        if not r.text.startswith(("DOMAIN,", "DOMAIN-SUFFIX,")):
+            continue
+        if r.text.startswith("DOMAIN,"):
+            for cov in sfx_by_val.get(r.value, ()):
+                if cov.file != r.file:
+                    overlaps.append((r, cov))
+        idx = r.value.find(".")
+        while idx != -1:
+            for cov in sfx_by_val.get(r.value[idx + 1:], ()):
+                if cov.file != r.file:
+                    overlaps.append((r, cov))
+            idx = r.value.find(".", idx + 1)
+    return overlaps
+
+
+def find_cross_file_ip_overlaps(rules: list[LocatedRule]) -> list[tuple[LocatedRule, LocatedRule]]:
+    by_ver: dict[int, list[tuple[int, int, LocatedRule]]] = defaultdict(list)
+    for r in rules:
+        ver, s, e = r.ip_span
+        by_ver[ver].append((s, e, r))
+    overlaps: list[tuple[LocatedRule, LocatedRule]] = []
+    for items in by_ver.values():
+        items.sort(key=lambda t: (t[0], -t[1]))
+        active: list[tuple[int, LocatedRule]] = []
+        for s, e, rule in items:
+            active = [(ce, cov) for ce, cov in active if ce >= s]
+            for _, cov in active:
+                if cov.file != rule.file:
+                    overlaps.append((rule, cov))
+            active.append((e, rule))
+    return overlaps
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description="Lint custom rule syntax and within-file redundancy.")
     p.add_argument("--domain-dir", default=str(ROOT / "sources" / "custom" / "domain"))
@@ -129,8 +176,15 @@ def main() -> int:
             print(f"failed to read domain manifest {path}: {exc}", file=sys.stderr)
             return 1
     rep = Reporter()
-    for covered, covering in find_domain_conflicts(load_rules(Path(args.domain_dir), "domain", rep)) + find_ip_conflicts(load_rules(Path(args.ip_dir), "ip", rep)):
+    domain_rules = load_rules(Path(args.domain_dir), "domain", rep)
+    ip_rules_list = load_rules(Path(args.ip_dir), "ip", rep)
+    for covered, covering in find_domain_conflicts(domain_rules) + find_ip_conflicts(ip_rules_list):
         rep.error(f"{covered.location} {covered.text} is covered by {covering.text} at {covering.location}")
+    for rule, other in find_cross_file_domain_overlaps(domain_rules) + find_cross_file_ip_overlaps(ip_rules_list):
+        print(
+            f"::warning::cross-file overlap: {rule.location} {rule.text} overlaps {other.text} at {other.location}",
+            file=sys.stderr,
+        )
     if not rep.ok: rep.emit(); return 1
     print("custom rule quality checks passed"); return 0
 

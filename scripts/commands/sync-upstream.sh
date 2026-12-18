@@ -13,17 +13,18 @@ DOMAIN_BUILD_TMP_DIR="$WORK_TMP_DIR/domain-build"
 DOMAIN_RULE_TMP_DIR="$WORK_TMP_DIR/domain-rules"
 IP_BUILD_TMP_DIR="$WORK_TMP_DIR/ip-build"
 ARTIFACTS_DIR="${RULES_ARTIFACT_ROOT:-$ROOT_DIR/.output}"
-DOMAIN_ARTIFACTS_DIR="$ARTIFACTS_DIR/domain"
-IP_ARTIFACTS_DIR="$ARTIFACTS_DIR/ip"
-CANONICAL_ARTIFACTS_DIR="$ARTIFACTS_DIR/.canonical"
+STAGE_ARTIFACTS_DIR="$ARTIFACTS_DIR/.staging-$$"
+DOMAIN_ARTIFACTS_DIR="$STAGE_ARTIFACTS_DIR/domain"
+IP_ARTIFACTS_DIR="$STAGE_ARTIFACTS_DIR/ip"
+CANONICAL_ARTIFACTS_DIR="$STAGE_ARTIFACTS_DIR/.canonical"
 DOMAIN_RULE_MANIFEST_FILE="$DOMAIN_ARTIFACTS_DIR/rule-manifest.json"
-IP_TEXT_ARTIFACTS=(cn apple facebook google netflix twitter)
 UPSTREAMS_CONFIG_FILE="${UPSTREAMS_CONFIG_FILE:-$ROOT_DIR/config/upstreams.json}"
 DLC_MIN_AGGREGATE_CN_RULES="${DLC_MIN_AGGREGATE_CN_RULES:-500}"
 DOMAIN_PUBLISH_POLICY="${DOMAIN_PUBLISH_POLICY:-$ROOT_DIR/config/domain-publish-policy.json}"
 RULES_SYNC_TEXT_ONLY="${RULES_SYNC_TEXT_ONLY:-0}"
 
 UPSTREAM_TSV="$(python3 "$ROOT_DIR/scripts/tools/lint-config.py" --upstreams "$UPSTREAMS_CONFIG_FILE" --dump-upstreams-tsv)"
+read -r -a IP_TEXT_ARTIFACTS <<< "$(python3 "$ROOT_DIR/scripts/tools/lint-config.py" --upstreams "$UPSTREAMS_CONFIG_FILE" --dump-ip-artifacts)"
 declare -A UPSTREAM_SETTINGS=()
 while IFS=$'\t' read -r key value; do
   if [ -n "$key" ]; then UPSTREAM_SETTINGS["$key"]="$value"; fi
@@ -71,9 +72,9 @@ for a in "${IP_TEXT_ARTIFACTS[@]}"; do
   case " ${ASN_GROUP_NAMES[*]:-} " in *" $a "*) ;; *) echo "IP text artifact $a has no matching asn group in config" >&2; exit 1 ;; esac
 done
 
-rm -rf "$WORK_TMP_DIR" "$CANONICAL_ARTIFACTS_DIR" "$DOMAIN_ARTIFACTS_DIR" "$IP_ARTIFACTS_DIR"
-mkdir -p "$WORK_TMP_DIR" "$BIN_DIR" "$DOMAIN_BUILD_TMP_DIR" "$DOMAIN_RULE_TMP_DIR" "$IP_BUILD_TMP_DIR" "$DOMAIN_ARTIFACTS_DIR" "$IP_ARTIFACTS_DIR" "$CANONICAL_ARTIFACTS_DIR"
-trap 'rm -rf "$WORK_TMP_DIR"' EXIT
+rm -rf "$WORK_TMP_DIR" "$STAGE_ARTIFACTS_DIR"
+mkdir -p "$ARTIFACTS_DIR" "$WORK_TMP_DIR" "$BIN_DIR" "$DOMAIN_BUILD_TMP_DIR" "$DOMAIN_RULE_TMP_DIR" "$IP_BUILD_TMP_DIR" "$DOMAIN_ARTIFACTS_DIR" "$IP_ARTIFACTS_DIR" "$CANONICAL_ARTIFACTS_DIR"
+trap 'rm -rf "$WORK_TMP_DIR" "$STAGE_ARTIFACTS_DIR"' EXIT
 
 check_upstream_health() {
   if ! python3 "$ROOT_DIR/scripts/tools/verify-upstream-health.py" "$UPSTREAMS_CONFIG_FILE" "$1" "$2" "$3" "$4"; then
@@ -216,6 +217,25 @@ main() {
     --base "$IP_BUILD_TMP_DIR/google_official.cidr.txt" \
     --exclude "$IP_BUILD_TMP_DIR/google_cloud_exclude.cidr.txt" "$IP_BUILD_TMP_DIR/cn.cidr.txt"
   render_ip_artifacts
+
+  local dlc_commit name
+  local -a src_args=()
+  dlc_commit="$(git -C "$WORK_TMP_DIR/domain-list-community" rev-parse HEAD)"
+  for name in "${IP_TEXT_SOURCE_NAMES[@]}" "${IP_JSON_SOURCE_NAMES[@]}" "${IP_ASN_SOURCE_NAMES[@]}"; do
+    src_args+=(--ip-source "${name}=${UPSTREAM_SETTINGS[ip.${name}.url]}=$IP_BUILD_TMP_DIR/$(slug_of "$name").raw.${IP_SOURCE_EXTENSIONS[$name]}")
+  done
+  python3 "$ROOT_DIR/scripts/tools/artifact_stats.py" write-sources-json \
+    --output "$STAGE_ARTIFACTS_DIR/SOURCES.json" \
+    --dlc-url "${UPSTREAM_SETTINGS[domain.dlc.url]}" \
+    --dlc-commit "$dlc_commit" \
+    "${src_args[@]}"
+
+  rm -rf "$ARTIFACTS_DIR/domain" "$ARTIFACTS_DIR/ip" "$ARTIFACTS_DIR/.canonical"
+  mv "$DOMAIN_ARTIFACTS_DIR" "$ARTIFACTS_DIR/domain"
+  mv "$IP_ARTIFACTS_DIR" "$ARTIFACTS_DIR/ip"
+  mv "$CANONICAL_ARTIFACTS_DIR" "$ARTIFACTS_DIR/.canonical"
+  mv "$STAGE_ARTIFACTS_DIR/SOURCES.json" "$ARTIFACTS_DIR/SOURCES.json"
+  rm -rf "$STAGE_ARTIFACTS_DIR"
   echo "=== SYNC DONE ==="
 }
 

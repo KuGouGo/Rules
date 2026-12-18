@@ -10,6 +10,10 @@ source "$ROOT/scripts/commands/check-runtime.sh"
 DRY_RUN="${PUBLISH_DRY_RUN:-0}"
 ARTIFACT_ROOT="${RULES_ARTIFACT_ROOT:-$ROOT/.output}"
 SOURCE_SHA="${ARTIFACT_SOURCE_SHA:-$(git -C "$ROOT" rev-parse HEAD)}"
+DLC_SHORT=""
+if [ -f "$ARTIFACT_ROOT/SOURCES.json" ]; then
+  DLC_SHORT="$(python3 "$ROOT/scripts/tools/artifact_stats.py" read-dlc-commit "$ARTIFACT_ROOT/SOURCES.json")"
+fi
 CAPABILITY_REGISTRY="$(python3 "$ROOT/scripts/tools/platform_capabilities.py" shell-registry)"
 
 copy_artifacts() {
@@ -66,7 +70,7 @@ prepare_branch() {
     echo "$branch artifact tree changed"
   fi
 
-  commit="$(git commit-tree "$local_tree" -m "chore: publish ${branch} artifacts [source ${SOURCE_SHA}]")"
+  commit="$(git commit-tree "$local_tree" -m "chore: publish ${branch} artifacts [source ${SOURCE_SHA}]${DLC_SHORT:+ [dlc ${DLC_SHORT}]}")"
   git update-ref "refs/heads/$branch" "$commit"
   printf '%s\t%s\t%s\n' "$branch" "$commit" "$remote_commit" >> "$PUBLISH_QUEUE_FILE"
   if [ "$DRY_RUN" = "1" ]; then

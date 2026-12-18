@@ -14,14 +14,9 @@ from pathlib import Path
 script = Path("scripts/commands/sync-upstream.sh").read_text(encoding="utf-8")
 build_custom = Path("scripts/commands/build-custom-rules.sh").read_text(encoding="utf-8")
 rules = Path("scripts/lib/rules.sh").read_text(encoding="utf-8")
-expected = ["cn", "apple", "facebook", "google", "netflix", "twitter"]
 
-match = re.search(r"^IP_TEXT_ARTIFACTS=\(([^)]+)\)$", script, re.MULTILINE)
-if not match:
-    raise SystemExit("test failed: IP_TEXT_ARTIFACTS is not declared")
-actual = match.group(1).split()
-if actual != expected:
-    raise SystemExit(f"test failed: IP_TEXT_ARTIFACTS changed: {actual!r}")
+if "--dump-ip-artifacts" not in script:
+    raise SystemExit("test failed: sync-upstream.sh must derive IP_TEXT_ARTIFACTS from lint-config.py --dump-ip-artifacts")
 
 if "python3 -c" in script:
     raise SystemExit("test failed: inline python3 -c must not appear in sync-upstream.sh")
@@ -257,9 +252,8 @@ policy = {
     json.dumps(policy, indent=2) + "\n", encoding="utf-8"
 )
 
-def make_ip_src(filename: str, trust: str, family: str, parser: str = "cidr-text", kind: str = "text") -> dict:
+def make_ip_src(filename: str, trust: str, family: str, parser: str = "cidr-text") -> dict:
     return {
-        "kind": kind,
         "parser": parser,
         "trust": trust,
         "url": (ip_dir / filename).as_uri(),
@@ -302,7 +296,6 @@ def make_ip_src(filename: str, trust: str, family: str, parser: str = "cidr-text
 upstreams = {
     "domain": {
         "dlc": {
-            "kind": "git",
             "parser": "git-tree",
             "trust": "community",
             "url": dlc_repo.as_uri(),
@@ -315,13 +308,15 @@ upstreams = {
         }
     },
     "ip": {
-        "cn-community-v4": make_ip_src("cn-community-v4.txt", "community", "ipv4"),
-        "cn-registry-v4": make_ip_src("cn-registry-v4.txt", "registry", "ipv4"),
-        "cn-official-v4": make_ip_src("cn-official-v4.txt", "official", "ipv4"),
-        "cn-official-v6": make_ip_src("cn-official-v6.txt", "official", "ipv6"),
-        "cn-registry-v6": make_ip_src("cn-registry-v6.txt", "registry", "ipv6"),
-        "google-cloud-exclude": make_ip_src("google-cloud-exclude.json", "official", "dual", parser="google-ipranges-json", kind="json"),
-        "google-official": make_ip_src("google-official.json", "official", "dual", parser="google-ipranges-json", kind="json"),
+        "chnroutes-bgp-ipv4": make_ip_src("cn-community-v4.txt", "community", "ipv4"),
+        "cn-clang-ipv46": make_ip_src("cn-community-v4.txt", "community", "ipv4"),
+        "cn-ipv46-apnic": make_ip_src("cn-registry-v4.txt", "registry", "ipv4"),
+        "cn-ipverse-ipv6": make_ip_src("cn-registry-v6.txt", "registry", "ipv6"),
+        "cn-metowolf-ipv4": make_ip_src("cn-community-v4.txt", "community", "ipv4"),
+        "gaoyifan-cn-ipv4": make_ip_src("cn-official-v4.txt", "official", "ipv4"),
+        "gaoyifan-cn-ipv6": make_ip_src("cn-official-v6.txt", "official", "ipv6"),
+        "google-cloud-exclude": make_ip_src("google-cloud-exclude.json", "official", "dual", parser="google-ipranges-json"),
+        "google-official": make_ip_src("google-official.json", "official", "dual", parser="google-ipranges-json"),
         "iptoasn-ipv4": make_ip_src("iptoasn-v4.tsv.gz", "community", "ipv4", parser="iptoasn-tsv"),
         "iptoasn-ipv6": make_ip_src("iptoasn-v6.tsv.gz", "community", "ipv6", parser="iptoasn-tsv"),
     },
@@ -339,6 +334,7 @@ upstreams = {
 )
 PY
 
+RULES_ALLOW_FILE_URLS=1 \
 RULES_SYNC_TEXT_ONLY=1 \
 DLC_MIN_AGGREGATE_CN_RULES=1 \
 UPSTREAMS_CONFIG_FILE="$FIXTURE_DIR/upstreams.json" \
@@ -427,6 +423,9 @@ for dom_name in ("cn", "proxy", "proxy@cn", "private", "apple", "google", "teleg
 assert not (out_dir / "domain" / "sing-box").exists(), "text-only sync must skip domain sing-box"
 assert not (out_dir / "ip" / "sing-box").exists(), "text-only sync must skip IP sing-box"
 assert (out_dir / ".canonical" / "ip" / "asn-groups.json").is_file()
+sources_meta = json.loads((out_dir / "SOURCES.json").read_text(encoding="utf-8"))
+assert len(sources_meta["domain"]["dlc"]["commit"]) == 40
+assert "iptoasn-ipv4" in sources_meta["ip"] and len(sources_meta["ip"]["iptoasn-ipv4"]["sha256"]) == 64
 PY
 
 echo "sync upstream render matrix tests passed"

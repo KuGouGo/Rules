@@ -73,8 +73,8 @@ from pathlib import Path
 
 config = json.loads(Path("config/upstreams.json").read_text(encoding="utf-8"))
 dlc = config["domain"]["dlc"]
-if dlc.get("kind") != "git":
-    raise SystemExit("test failed: domain.dlc must use the git source tree to preserve @attribute filters")
+if dlc.get("parser") != "git-tree":
+    raise SystemExit("test failed: domain.dlc must use the git-tree parser to preserve @attribute filters")
 if dlc.get("url") != "https://github.com/v2fly/domain-list-community.git":
     raise SystemExit("test failed: domain.dlc URL must point at the domain-list-community source")
 ip_sources = config["ip"]
@@ -214,8 +214,7 @@ if "google" in asn_groups or "google" in config.get("asn_discovery", {}):
 for goog_src_name, min_floor in (("google-official", 80), ("google-cloud-exclude", 400)):
     gsrc = ip_sources.get(goog_src_name, {})
     if (
-        gsrc.get("kind") != "json"
-        or gsrc.get("parser") != "google-ipranges-json"
+        gsrc.get("parser") != "google-ipranges-json"
         or gsrc.get("trust") != "official"
         or gsrc.get("health", {}).get("family") != "dual"
         or gsrc.get("health", {}).get("min_entries", 0) < min_floor
@@ -273,7 +272,12 @@ expected = {
     "IP-CIDR6,64:ff9b::/96",
     "IP-CIDR6,64:ff9b:1::/48",
     "IP-CIDR6,100::/64",
+    "IP-CIDR6,2001::/32",
+    "IP-CIDR6,2001:2::/48",
+    "IP-CIDR6,2001:10::/28",
     "IP-CIDR6,2001:db8::/32",
+    "IP-CIDR6,2002::/16",
+    "IP-CIDR6,3fff::/20",
     "IP-CIDR6,fc00::/7",
     "IP-CIDR6,fe80::/10",
     "IP-CIDR6,ff00::/8",
@@ -370,8 +374,8 @@ for group, rules in discovery.items():
         raise SystemExit(f"test failed: asn_discovery.{group}.include must not be empty")
     for pattern in rules["include"] + rules["exclude"]:
         re.compile(pattern, re.IGNORECASE)
-    if not isinstance(rules["max_auto_add"], int) or rules["max_auto_add"] < 1:
-        raise SystemExit(f"test failed: asn_discovery.{group}.max_auto_add must be a positive integer")
+    if "max_auto_add" in rules:
+        raise SystemExit(f"test failed: asn_discovery.{group} must not declare max_auto_add")
 apple_rules = discovery["apple"]
 if "HOSTMYAPPLE" not in apple_rules["exclude"] and not any(
     p.startswith("^") for p in apple_rules["include"]
@@ -403,7 +407,7 @@ from pathlib import Path
 
 path = Path(sys.argv[1])
 data = json.loads(path.read_text(encoding="utf-8"))
-data["asn_discovery"]["ghost"] = {"include": ["X"], "exclude": [], "max_auto_add": 1}
+data["asn_discovery"]["ghost"] = {"include": ["X"], "exclude": []}
 path.write_text(json.dumps(data), encoding="utf-8")
 PY
 assert_lint_fails_with \
