@@ -11,6 +11,8 @@ CAPABILITY_REGISTRY="$(python3 "$ROOT/scripts/tools/platform_capabilities.py" sh
 MIN_IP_CIDR_CN="${MIN_IP_CIDR_CN:-7500}"
 MIN_IP_CIDR_CN_V4="${MIN_IP_CIDR_CN_V4:-5000}"
 MIN_IP_CIDR_CN_V6="${MIN_IP_CIDR_CN_V6:-2000}"
+MIN_IP_CN_V4_ADDRESSES="${MIN_IP_CN_V4_ADDRESSES:-300000000}"
+MAX_IP_CN_V4_ADDRESSES="${MAX_IP_CN_V4_ADDRESSES:-420000000}"
 MIN_IP_CIDR_GOOGLE="${MIN_IP_CIDR_GOOGLE:-80}"
 MIN_IP_CIDR_GOOGLE_V4="${MIN_IP_CIDR_GOOGLE_V4:-40}"
 MIN_IP_CIDR_GOOGLE_V6="${MIN_IP_CIDR_GOOGLE_V6:-10}"
@@ -26,7 +28,11 @@ MIN_DOMAIN_RULES_PROXY="${MIN_DOMAIN_RULES_PROXY:-15000}"
 MIN_DOMAIN_RULES_PRIVATE="${MIN_DOMAIN_RULES_PRIVATE:-50}"
 MIN_DOMAIN_ARTIFACT_FILES="${MIN_DOMAIN_ARTIFACT_FILES:-40}"
 MAX_DOMAIN_ARTIFACT_FILES="${MAX_DOMAIN_ARTIFACT_FILES:-90}"
-MIN_IP_ARTIFACT_FILES="${MIN_IP_ARTIFACT_FILES:-9}"
+if [ -z "${MIN_IP_ARTIFACT_FILES:-}" ]; then
+  _upstream_ip_count="$(python3 "$ROOT/scripts/tools/lint-config.py" --dump-ip-artifacts | wc -w | tr -d ' ')"
+  _custom_ip_count="$(find "$ROOT/rules/ip" -maxdepth 1 -type f -name '*.list' 2>/dev/null | wc -l | tr -d ' ')"
+  MIN_IP_ARTIFACT_FILES=$((_upstream_ip_count + _custom_ip_count))
+fi
 
 print_section() { printf '\n=== %s ===\n' "$1"; }
 
@@ -118,11 +124,7 @@ _check_domain_counts_dir() {
       echo "$label/$base.$ext is missing" >&2
       exit 1
     fi
-    if [ "$ext" = "yaml" ]; then
-      count="$(awk '/^[[:space:]]*- /{c++} END{print c+0}' "$file")"
-    else
-      count="$(awk '!/^[[:space:]]*(#|$)/{c++} END{print c+0}' "$file")"
-    fi
+    count="$(python3 "$ROOT/scripts/tools/artifact_stats.py" count "$file")"
     echo "$label/$base entries: $count (min expected: $min)"
     if [ "$count" -lt "$min" ]; then
       echo "$label/$base entries too low: $count < $min" >&2
@@ -138,7 +140,7 @@ _check_ip_counts_dir() {
   for file in "$dir"/*.list; do
     if [ ! -f "$file" ]; then continue; fi
     base="$(basename "$file" .list)"
-    read -r v4 v6 <<< "$(awk -F, '$1=="IP-CIDR"{v4++} $1=="IP-CIDR6"||$1=="IP6-CIDR"{v6++} END{print v4+0, v6+0}' "$file")"
+    read -r v4 v6 <<< "$(python3 "$ROOT/scripts/tools/artifact_stats.py" ip-counts "$file")"
     total=$((v4 + v6))
     case "$base" in
       cn) min="$MIN_IP_CIDR_CN" ;; google) min="$MIN_IP_CIDR_GOOGLE" ;; telegram) min="$MIN_IP_CIDR_TELEGRAM" ;;
@@ -178,9 +180,9 @@ _check_ip_parity() {
         exit 1
       fi
     done
-    surge_count="$(awk -F, '$1=="IP-CIDR" || $1=="IP-CIDR6" {c++} END{print c+0}' "$surge_file")"
-    quanx_count="$(awk -F, '$1=="IP-CIDR" || $1=="IP6-CIDR" {c++} END{print c+0}' "$quanx_file")"
-    egern_count="$(awk '/^[[:space:]]*- / {c++} END{print c+0}' "$egern_file")"
+    surge_count="$(python3 "$ROOT/scripts/tools/artifact_stats.py" count "$surge_file")"
+    quanx_count="$(python3 "$ROOT/scripts/tools/artifact_stats.py" count "$quanx_file")"
+    egern_count="$(python3 "$ROOT/scripts/tools/artifact_stats.py" count "$egern_file")"
     if [ "$surge_count" -ne "$quanx_count" ] || [ "$surge_count" -ne "$egern_count" ]; then
       echo "IP parity guard failed for $base: CIDR counts differ (surge=$surge_count quanx=$quanx_count egern=$egern_count)" >&2
       exit 1
@@ -194,12 +196,16 @@ _check_ip_parity() {
 }
 
 check_singbox_binary_spotcheck() {
-  local root="$1" sb="" tmp_dir rel srs tmp_json checked=0
+  local root="$1" sb="" tmp_dir rel srs tmp_json checked=0 matched=0
   if [ -x "$ROOT/.bin/sing-box" ]; then
     sb="$ROOT/.bin/sing-box"
   elif sb="$(command -v sing-box 2>/dev/null)"; then
     :
   else
+    if [ "${CI:-}" = "true" ] || [ "${REQUIRE_SINGBOX_SPOTCHECK:-0}" = "1" ]; then
+      echo "sing-box binary not found while required (CI=${CI:-}, REQUIRE_SINGBOX_SPOTCHECK=${REQUIRE_SINGBOX_SPOTCHECK:-0})" >&2
+      exit 1
+    fi
     echo "sing-box binary not found; skipping .srs decompile spot-check"
     return 0
   fi
@@ -229,7 +235,24 @@ check_singbox_binary_spotcheck() {
     echo "sing-box decompile spot-check checked 0 files" >&2
     exit 1
   fi
-  echo "sing-box binary spot-check passed ($checked file(s))"
+  for srs in "$root/domain/sing-box"/*.srs "$root/ip/sing-box"/*.srs; do
+    if [ ! -f "$srs" ]; then continue; fi
+    if ! "$sb" rule-set match --format binary "$srs" example.com >/dev/null; then
+      echo "sing-box load/match check failed for $srs" >&2
+      exit 1
+    fi
+    matched=$((matched + 1))
+  done
+  if [ "$matched" -eq 0 ]; then
+    echo "sing-box load/match check checked 0 files" >&2
+    exit 1
+  fi
+  echo "sing-box binary spot-check passed ($checked decompiled, $matched load-tested)"
+}
+
+check_mihomo_binary_spotcheck() {
+  local root="$1"
+  python3 "$ROOT/scripts/tools/artifact_stats.py" check-mrs "$root/domain/mihomo" "$root/ip/mihomo"
 }
 
 main() {
@@ -256,12 +279,16 @@ main() {
   check_public_ip_cidrs_in_dir "$ARTIFACT_ROOT/ip/surge" "ip-surge" & p1=$!
   check_public_ip_cidrs_in_dir "$ARTIFACT_ROOT/ip/quanx" "ip-quanx" & p2=$!
   wait "$p1"; wait "$p2"
+  python3 "$ROOT/scripts/tools/check_ip_cidr_validity.py" "$ARTIFACT_ROOT/ip/surge/cn.list" "ip-surge/cn" \
+    --min-ipv4-addresses "$MIN_IP_CN_V4_ADDRESSES" \
+    --max-ipv4-addresses "$MAX_IP_CN_V4_ADDRESSES"
   _check_ip_counts_dir "$ARTIFACT_ROOT/ip/surge" "ip-surge"
   _check_ip_counts_dir "$ARTIFACT_ROOT/ip/quanx" "ip-quanx"
   _check_ip_parity "$ARTIFACT_ROOT"
 
   print_section "Binary spot-check"
   check_singbox_binary_spotcheck "$ARTIFACT_ROOT"
+  check_mihomo_binary_spotcheck "$ARTIFACT_ROOT"
 
   print_section "Artifact guard result"
   echo "artifact guard passed"

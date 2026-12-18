@@ -19,6 +19,20 @@ def main() -> int:
         proc = subprocess.Popen(args.command, start_new_session=(os.name == "posix"))
     except FileNotFoundError:
         print(f"command not found: {args.command[0]}", file=sys.stderr); return 127
+
+    def _forward_signal(signum: int, _frame: object) -> None:
+        try:
+            if os.name == "posix":
+                os.killpg(proc.pid, signum)
+            else:
+                proc.terminate()
+        except ProcessLookupError:
+            pass
+        sys.exit(128 + signum)
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, _forward_signal)
+
     try:
         return proc.wait(timeout=args.timeout)
     except subprocess.TimeoutExpired:

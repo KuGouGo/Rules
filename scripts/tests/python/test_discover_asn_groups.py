@@ -31,6 +31,7 @@ def run(config: dict, snapshots: list[list[tuple[str, str, str, str, str]]]):
         output = root / "effective.json"
         result = subprocess.run(
             [sys.executable, str(TOOL), str(config_path), *map(str, snapshot_paths), str(output)],
+            check=False,
             capture_output=True,
             text=True,
         )
@@ -44,12 +45,10 @@ BASE_CONFIG = {
         "apple": {
             "include": ["^APPLE-AS", "^Apple Inc\\."],
             "exclude": ["HOSTMYAPPLE"],
-            "max_auto_add": 2,
         },
         "example": {
             "include": ["EXAMPLE-CORP"],
             "exclude": ["EXAMPLE-RESELLER"],
-            "max_auto_add": 1,
         },
     },
 }
@@ -66,10 +65,12 @@ class DiscoverAsnGroupsTest(unittest.TestCase):
         ]
         result, payload = run(BASE_CONFIG, snapshots)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("::warning::ASN discovery candidate for apple: AS64999", result.stdout)
         apple = payload["groups"]["apple"]
         self.assertEqual(apple["seed"], [714])
-        self.assertEqual(apple["discovered"], [64999])
-        self.assertEqual(apple["effective"], [714, 64999])
+        self.assertEqual(apple["discovered"], [])
+        self.assertEqual(apple["candidates"], [64999])
+        self.assertEqual(apple["effective"], [714])
         self.assertEqual(payload["groups"]["example"]["effective"], [65000])
 
     def test_exclude_pattern_blocks_samesame_name_impostor(self):
@@ -81,6 +82,7 @@ class DiscoverAsnGroupsTest(unittest.TestCase):
         result, payload = run(BASE_CONFIG, snapshots)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(payload["groups"]["apple"]["discovered"], [])
+        self.assertEqual(payload["groups"]["apple"]["candidates"], [])
 
     def test_unrouted_rows_are_ignored(self):
         snapshots = [
@@ -91,9 +93,12 @@ class DiscoverAsnGroupsTest(unittest.TestCase):
         ]
         result, payload = run(BASE_CONFIG, snapshots)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(payload["groups"]["apple"]["discovered"], [64999])
+        self.assertIn("::warning::ASN discovery candidate for apple: AS64999", result.stdout)
+        self.assertEqual(payload["groups"]["apple"]["discovered"], [])
+        self.assertEqual(payload["groups"]["apple"]["candidates"], [64999])
+        self.assertEqual(payload["groups"]["apple"]["effective"], [714])
 
-    def test_over_cap_candidates_fail_closed(self):
+    def test_many_candidates_report_only_without_failing(self):
         snapshots = [
             [
                 ("10.1.0.0", "10.1.0.255", "64998", "US", "APPLE-AS A"),
@@ -102,15 +107,19 @@ class DiscoverAsnGroupsTest(unittest.TestCase):
             ]
         ]
         result, payload = run(BASE_CONFIG, snapshots)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("exceed max_auto_add=2", result.stderr)
-        self.assertIn("refusing to auto-apply", result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("::warning::ASN discovery candidate for apple: AS64997", result.stdout)
+        self.assertIn("::warning::ASN discovery candidate for apple: AS64998", result.stdout)
+        self.assertIn("::warning::ASN discovery candidate for apple: AS64999", result.stdout)
+        self.assertEqual(payload["groups"]["apple"]["discovered"], [])
+        self.assertEqual(payload["groups"]["apple"]["candidates"], [64997, 64998, 64999])
+        self.assertEqual(payload["groups"]["apple"]["effective"], [714])
 
     def test_unknown_discovery_group_fails(self):
         config = {
             "asn_groups": {"example": [65000]},
             "asn_discovery": {
-                "ghost": {"include": ["X"], "exclude": [], "max_auto_add": 1},
+                "ghost": {"include": ["X"], "exclude": []},
             },
         }
         result, _ = run(config, [[("10.0.0.0", "10.0.0.255", "65000", "US", "EXAMPLE-CORP")]])
@@ -137,6 +146,7 @@ class DiscoverAsnGroupsTest(unittest.TestCase):
             output = Path(tmp) / "effective.json"
             result = subprocess.run(
                 [sys.executable, str(TOOL), str(CONFIG), str(snapshot), str(output)],
+                check=False,
                 capture_output=True,
                 text=True,
             )

@@ -29,7 +29,26 @@ COMPILER_ASSETS: dict[str, tuple[tuple[str, str], ...]] = {
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _RELEASE_ASSETS: dict[str, dict[str, str]] = {}
 ACTION_FILES = sorted([*ROOT.glob(".github/workflows/*.yml"), *ROOT.glob(".github/workflows/*.yaml"), *ROOT.glob(".github/actions/**/action.yml"), *ROOT.glob(".github/actions/**/action.yaml")])
-TRACKED_ACTIONS = {"actions/setup-python": 7, "actions/cache": 6, "actions/upload-artifact": 7, "actions/download-artifact": 8}
+# None = follow the newest major release; an int pins updates to that major.
+TRACKED_ACTIONS: dict[str, int | None] = {
+    "actions/checkout": None,
+    "actions/setup-python": None,
+    "actions/cache": None,
+    "actions/upload-artifact": None,
+    "actions/download-artifact": None,
+}
+ALLOW_WORKFLOW_UPDATES_ENV = "RULES_ALLOW_WORKFLOW_UPDATES"
+DEV_REQUIREMENTS = "pyproject.toml"
+DEV_TOOLS = ("ruff", "mypy")
+
+
+def latest_pypi_version(name: str) -> str:
+    req = urllib.request.Request(f"https://pypi.org/pypi/{name}/json", headers={"Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as resp: payload = json.load(resp)
+    version = payload.get("info", {}).get("version")
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9][0-9A-Za-z.+!-]*", version):
+        raise RuntimeError(f"PyPI returned an invalid version for {name}: {version!r}")
+    return version
 
 
 def latest_release(repo: str) -> str:
@@ -45,12 +64,26 @@ def latest_release(repo: str) -> str:
     return payload["tag_name"].removeprefix("v")
 
 
-def latest_tag_in_major(repo: str, major: int) -> tuple[str, str]:
+def latest_tag_in_major(repo: str, major: int | None) -> tuple[str, str]:
     out = subprocess.run(["git", "ls-remote", "--tags", f"https://github.com/{repo}"], capture_output=True, text=True, check=True).stdout
-    rx = re.compile(rf"v{major}\.\d+\.\d+")
-    versions = [(ref.removeprefix("refs/tags/"), sha) for sha, ref in (ln.split("\t") for ln in out.splitlines()) if rx.fullmatch(ref.removeprefix("refs/tags/"))]
-    if not versions: raise RuntimeError(f"{repo} has no v{major}.*.* tags")
-    return max(versions, key=lambda item: [int(x) for x in item[0][1:].split(".")])
+    rx = re.compile(rf"v{major if major is not None else r'[0-9]+'}\.\d+\.\d+")
+    tags: dict[str, str] = {}
+    for ln in out.splitlines():
+        if "\t" not in ln:
+            continue
+        sha, ref = ln.split("\t", 1)
+        if not ref.startswith("refs/tags/"):
+            continue
+        tag = ref.removeprefix("refs/tags/")
+        peeled = tag.endswith("^{}")
+        if peeled:
+            tag = tag[:-3]
+        if not rx.fullmatch(tag):
+            continue
+        if peeled or tag not in tags:
+            tags[tag] = sha
+    if not tags: raise RuntimeError(f"{repo} has no v{major if major is not None else '*'}.*.* tags")
+    return max(tags.items(), key=lambda item: [int(x) for x in item[0][1:].split(".")])
 
 
 def update_compilers(resolved: dict[str, str] | None = None, digests: dict[str, dict[str, str]] | None = None) -> list[str]:
@@ -72,6 +105,7 @@ def update_compilers(resolved: dict[str, str] | None = None, digests: dict[str, 
                 raise RuntimeError(f"{path} 缺少 {repo} 的校验和变量: {', '.join(missing_vars)}")
             repo_digests = digest_map.get(repo, {})
             for sha_var, asset_tpl, sm in sha_matches:
+                assert sm is not None
                 asset_name = asset_tpl.format(version=latest)
                 expected_digest = repo_digests.get(asset_name)
                 if not isinstance(expected_digest, str) or not SHA256_RE.fullmatch(expected_digest):
@@ -85,9 +119,17 @@ def update_compilers(resolved: dict[str, str] | None = None, digests: dict[str, 
 
 def update_actions(resolved: dict[str, tuple[str, str]] | None = None, skip_workflow_files: set[Path] | None = None) -> list[str]:
     if resolved is None: resolved = {r: latest_tag_in_major(r, m) for r, m in TRACKED_ACTIONS.items()}
+    unpinned_rx = re.compile(r"uses:\s*([^\s@#]+)@([^\s#]+)")
+    sha_rx = re.compile(r"^[0-9a-f]{40}$")
     planned: list[tuple[Path, str, list[str]]] = []
     for path in ACTION_FILES:
         src, notes = path.read_text(encoding="utf-8"), []
+        for m in unpinned_rx.finditer(src):
+            action_ref, version_ref = m.group(1), m.group(2)
+            if action_ref.startswith(("./", "docker://")):
+                continue
+            if not sha_rx.fullmatch(version_ref):
+                print(f"warning: unpinned action reference in {path}: {m.group(0)}", file=sys.stderr)
         for repo, (tag, sha) in resolved.items():
             rx, hit = re.compile(rf"uses: {re.escape(repo)}@([0-9a-f]{{40}})( # v[0-9.]+)?"), False
 
@@ -99,20 +141,43 @@ def update_actions(resolved: dict[str, tuple[str, str]] | None = None, skip_work
             src = rx.sub(sub, src)
             if hit: notes.append(f"action {repo} -> {tag}")
         if notes: planned.append((path, src, notes))
-    blocked_set = {p for p in ACTION_FILES if ".github/workflows/" in p.as_posix()} if skip_workflow_files is None else set(skip_workflow_files)
+    if skip_workflow_files is not None:
+        blocked_set = set(skip_workflow_files)
+    elif os.environ.get(ALLOW_WORKFLOW_UPDATES_ENV) == "1":
+        blocked_set = set()  # a token with the workflows permission can push .github/workflows changes
+    else:
+        blocked_set = {p for p in ACTION_FILES if ".github/workflows/" in p.as_posix()}
     if blocked := [p for p, _, _ in planned if p in blocked_set]:
-        raise RuntimeError(f"refusing to bump a third-party action inside a workflow file ({', '.join(p.as_posix() for p in blocked)}); pin it from .github/actions so the scheduled update can publish it")
+        raise RuntimeError(f"refusing to bump a third-party action inside a workflow file ({', '.join(p.as_posix() for p in blocked)}); pin it from .github/actions, or set RULES_AUTOMATION_TOKEN to a PAT with Workflows write so the scheduled update can publish it")
     changed = []
     for path, src, notes in planned: path.write_text(src, encoding="utf-8"); changed.extend(notes)
     return changed
 
 
+def update_dev_tools(resolved: dict[str, str] | None = None) -> list[str]:
+    path = ROOT / DEV_REQUIREMENTS
+    if not path.is_file(): return []
+    if resolved is None: resolved = {name: latest_pypi_version(name) for name in DEV_TOOLS}
+    src, changed = path.read_text(encoding="utf-8"), []
+    for name in DEV_TOOLS:
+        m = re.search(rf'"{re.escape(name)}==([^"\s]+)"', src)
+        if not m: raise RuntimeError(f"{path} is missing a pinned \"{name}==<version>\" dev dependency")
+        latest = resolved[name]
+        if m.group(1) != latest:
+            src = src[:m.start(1)] + latest + src[m.end(1):]
+            changed.append(f"dev-tool {name} {m.group(1)} -> {latest}")
+    if changed: path.write_text(src, encoding="utf-8")
+    return changed
+
+
 def main() -> int:
-    with ThreadPoolExecutor(max_workers=len(COMPILERS) + len(TRACKED_ACTIONS)) as pool:
+    with ThreadPoolExecutor(max_workers=len(COMPILERS) + len(TRACKED_ACTIONS) + len(DEV_TOOLS)) as pool:
         cf = {r: pool.submit(latest_release, r) for r in COMPILERS.values()}
         af = {r: pool.submit(latest_tag_in_major, r, m) for r, m in TRACKED_ACTIONS.items()}
+        df = {n: pool.submit(latest_pypi_version, n) for n in DEV_TOOLS}
         compilers, actions = {r: f.result() for r, f in cf.items()}, {r: f.result() for r, f in af.items()}
-    changed = update_compilers(compilers) + update_actions(actions)
+        dev_tools = {n: f.result() for n, f in df.items()}
+    changed = update_compilers(compilers) + update_actions(actions) + update_dev_tools(dev_tools)
     print("\n".join(f"updated: {ln}" for ln in changed) if changed else "up-to-date")
     return 0
 

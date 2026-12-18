@@ -5,7 +5,6 @@ import unittest
 from pathlib import Path
 
 import _paths
-
 from check_ip_cidr_validity import check_dir
 
 TOOL = _paths.TOOLS_DIR / "check_ip_cidr_validity.py"
@@ -75,6 +74,7 @@ class CheckIpCidrValidityTest(unittest.TestCase):
             )
             result = subprocess.run(
                 [sys.executable, str(TOOL), str(directory), "ip-valid"],
+                check=False,
                 capture_output=True,
                 text=True,
             )
@@ -90,11 +90,37 @@ class CheckIpCidrValidityTest(unittest.TestCase):
             )
             result = subprocess.run(
                 [sys.executable, str(TOOL), str(directory), "ip-valid"],
+                check=False,
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(result.returncode, 0)
             self.assertEqual(result.stderr, "")
+
+    def test_unknown_rule_type_and_overlapping_supernet_and_host_bits_fail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "example.list").write_text(
+                "DOMAIN,example.com\n"
+                "IP-CIDR,0.0.0.0/1,no-resolve\n"
+                "IP-CIDR,1.2.3.4/24,no-resolve\n",
+                encoding="utf-8",
+            )
+            violations = check_dir(directory, "ip-valid")
+            self.assertEqual(len(violations), 3)
+            self.assertIn("unknown IP rule type", violations[0])
+            self.assertIn("non-global CIDR outside private.list: 0.0.0.0/1", violations[1])
+            self.assertIn("host bits set", violations[2])
+
+    def test_ipv4_address_total_bounds_on_single_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cn_file = Path(tmp) / "cn.list"
+            cn_file.write_text("IP-CIDR,1.1.1.0/24,no-resolve\n", encoding="utf-8")
+            self.assertEqual(check_dir(cn_file, "cn", min_ipv4_addresses=100, max_ipv4_addresses=300), [])
+            low = check_dir(cn_file, "cn", min_ipv4_addresses=500)
+            self.assertTrue(any("IPv4 address total too low" in v for v in low))
+            high = check_dir(cn_file, "cn", max_ipv4_addresses=100)
+            self.assertTrue(any("IPv4 address total too high" in v for v in high))
 
 
 if __name__ == "__main__":

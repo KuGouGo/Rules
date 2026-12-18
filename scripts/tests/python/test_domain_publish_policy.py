@@ -3,7 +3,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import _paths
 from domain_publish_policy import load_publish_policy, parse_publish_policy
 
 

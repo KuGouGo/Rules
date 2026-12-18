@@ -1,0 +1,40 @@
+name: Report automation status
+description: Open (or comment on) a tracking issue when a scheduled run fails, and close it once a later run succeeds.
+
+inputs:
+  status:
+    description: "'failure' or 'success'"
+    required: true
+  title:
+    description: Tracking issue title (one open issue per title)
+    required: true
+  token:
+    description: Token with issues write permission
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Update tracking issue
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        STATUS: ${{ inputs.status }}
+        TITLE: ${{ inputs.title }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        set -euo pipefail
+        label=automation-failure
+        number="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --label "$label" --search "in:title \"$TITLE\"" --json number,title \
+          --jq "map(select(.title == env.TITLE)) | .[0].number // empty")"
+        if [ "$STATUS" = "failure" ]; then
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "Failed again: $RUN_URL"
+          else
+            gh label create "$label" --repo "$GITHUB_REPOSITORY" --color B60205 --description "Scheduled automation failed" 2>/dev/null || true
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --label "$label" \
+              --body "The scheduled run failed: $RUN_URL. This issue closes automatically after the next successful run."
+          fi
+        elif [ -n "$number" ]; then
+          gh issue close "$number" --repo "$GITHUB_REPOSITORY" --comment "Recovered: $RUN_URL"
+        fi

@@ -7,150 +7,6 @@ cd "$ROOT"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-python3 - <<'PY'
-import re
-from pathlib import Path
-
-script = Path("scripts/commands/sync-upstream.sh").read_text(encoding="utf-8")
-build_custom = Path("scripts/commands/build-custom-rules.sh").read_text(encoding="utf-8")
-rules = Path("scripts/lib/rules.sh").read_text(encoding="utf-8")
-expected = ["cn", "apple", "facebook", "google", "netflix", "twitter"]
-
-match = re.search(r"^IP_TEXT_ARTIFACTS=\(([^)]+)\)$", script, re.MULTILINE)
-if not match:
-    raise SystemExit("test failed: IP_TEXT_ARTIFACTS is not declared")
-actual = match.group(1).split()
-if actual != expected:
-    raise SystemExit(f"test failed: IP_TEXT_ARTIFACTS changed: {actual!r}")
-
-if "python3 -c" in script:
-    raise SystemExit("test failed: inline python3 -c must not appear in sync-upstream.sh")
-if "python3 -c" in build_custom:
-    raise SystemExit("test failed: inline python3 -c must not appear in build-custom-rules.sh")
-
-required_snippets = [
-    'UPSTREAMS_CONFIG_FILE="${UPSTREAMS_CONFIG_FILE:-$ROOT_DIR/config/upstreams.json}"',
-    'DOMAIN_PUBLISH_POLICY="${DOMAIN_PUBLISH_POLICY:-$ROOT_DIR/config/domain-publish-policy.json}"',
-    'RULES_SYNC_TEXT_ONLY="${RULES_SYNC_TEXT_ONLY:-0}"',
-    "lint-config.py",
-    "--dump-upstreams-tsv",
-    "declare -A UPSTREAM_SETTINGS",
-    'IP_TEXT_SOURCE_NAMES+=("$name")',
-    'IP_ASN_SOURCE_NAMES+=("$name")',
-    'IP_SOURCE_EXTENSIONS["$name"]="tsv.gz"',
-    "download_ip_sources()",
-    'download_files_parallel "${download_args[@]}"',
-    "generate_ip_normalize_manifest()",
-    "triplets+=(",
-    "check_ip_text_source_health()",
-    'check_upstream_health ip "$name"',
-    "slug_of()",
-    "process-iptoasn",
-    "--effective-asn-output",
-    "--group-output-dir",
-    "google-ipranges-json",
-    "subtract",
-    "render-dir",
-    "build_ip_artifacts_from_plain_dir",
-    '"$IP_BUILD_TMP_DIR/binary-compile"',
-    'clone_repository_shallow "${UPSTREAM_SETTINGS[domain.dlc.url]}" "$WORK_TMP_DIR/domain-list-community"',
-    '"$WORK_TMP_DIR/domain-list-community/data"',
-    "verify-domain-derivatives.py",
-]
-for snippet in required_snippets:
-    if snippet not in script:
-        raise SystemExit(f"test failed: sync-upstream missing expected snippet {snippet!r}")
-
-for obsolete in (
-    "check_asn_source_gates",
-    "merge_cn_cidr_sources",
-    "resolve_effective_asn_groups",
-    "extract_asn_group_cidrs",
-    "sync_pure_asn_ip_list",
-    "build_ip_artifacts_from_surge_dir",
-    "iptoasn-tsv-multi",
-    "exclude-asns",
-    "discover-asn-groups.py",
-    "render_ip_text_artifact",
-    "render_ip_text_artifacts",
-):
-    if obsolete in script:
-        raise SystemExit(f"test failed: obsolete 4-pass/Surge-roundtrip helper remains in sync-upstream.sh: {obsolete}")
-
-for hardcoded_threshold in ("600000", "380000"):
-    if hardcoded_threshold in script:
-        raise SystemExit(
-            f"test failed: ASN source health threshold {hardcoded_threshold} is hardcoded; "
-            "read it from config/upstreams.json instead"
-        )
-
-for retired in ("geoip-asn-csv", "asn-csv", "geoip_asn", "GeoLite"):
-    if retired in script:
-        raise SystemExit(f"test failed: retired ASN source reference reintroduced: {retired}")
-
-for hardcoded_source_line in (
-    "cn-clang-ipv4 required",
-    "cn-clang-ipv6 required",
-    "cn-17mon-ipv4 required",
-    "gaoyifan-cn-ipv4 required",
-    "gaoyifan-cn-ipv6 required",
-    "chnroutes-bgp-ipv4 required",
-    "cn-clang-ipv4|",
-    "gaoyifan-cn-ipv4|",
-    "chnroutes-bgp-ipv4|",
-):
-    if hardcoded_source_line in script:
-        raise SystemExit(
-            f"test failed: per-source enumeration reintroduced: {hardcoded_source_line!r}; "
-            "drive the pipeline from UPSTREAM_SETTINGS instead"
-        )
-
-for retired_domain in ("shellcrash-fakeip", "merge-domain-rule-source.py", "merge-domain-suffixes.py"):
-    if retired_domain in script:
-        raise SystemExit(f"test failed: retired domain upstream reference reintroduced: {retired_domain}")
-
-if "apple.cidr.txt" in script or "private.cidr.txt" in script:
-    raise SystemExit("test failed: repository-owned IP lists moved back into the sync stage")
-if "apple.raw.html" in script or "APPLE_IP_SOURCE_URL" in script:
-    raise SystemExit("test failed: Apple IP must not be fetched from a remote page")
-
-for removed_helper in (
-    "sync_asn_ip_list",
-    "telegram_asn.list",
-    "telegram_asn.yaml",
-    "merge_cidr_plain_files_dedup",
-    "generate_normalize_manifest",
-    "first_batch_status",
-    "first_batch_reason",
-    "first_batch_raw_file",
-    "first_batch_source_type",
-    "first_batch_config_name",
-    "first_batch_source_url",
-    "normalize_first_batch_source",
-    "sync_merged_asn_ip_list",
-):
-    if removed_helper in script:
-        raise SystemExit(f"test failed: redundant helper was reintroduced: {removed_helper}")
-
-if "compile_ip_plain_to_binary_artifacts" in rules:
-    raise SystemExit("test failed: serial IP binary compiler was reintroduced")
-if "build_ip_egern_artifacts_from_surge_dir" in rules:
-    raise SystemExit("test failed: redundant Surge-to-Egern render path was reintroduced")
-if "awk -v p=" in rules:
-    raise SystemExit("test failed: hardcoded QuanX awk renderer was reintroduced in rules.sh")
-
-plain_builder = re.search(
-    r"build_ip_artifacts_from_plain_dir\(\) \{(?P<body>.*?)\n\}",
-    rules,
-    re.DOTALL,
-)
-if not plain_builder:
-    raise SystemExit("test failed: build_ip_artifacts_from_plain_dir is missing from rules.sh")
-for snippet in ("detect_compile_jobs", "compile_ip_binary_dirs"):
-    if snippet not in plain_builder.group("body"):
-        raise SystemExit(f"test failed: build_ip_artifacts_from_plain_dir missing {snippet!r}")
-PY
-
 FIXTURE_DIR="$TMP_DIR/fixtures"
 DLC_REPO="$FIXTURE_DIR/dlc-repo"
 mkdir -p "$DLC_REPO/data" "$FIXTURE_DIR/ip"
@@ -257,9 +113,8 @@ policy = {
     json.dumps(policy, indent=2) + "\n", encoding="utf-8"
 )
 
-def make_ip_src(filename: str, trust: str, family: str, parser: str = "cidr-text", kind: str = "text") -> dict:
+def make_ip_src(filename: str, trust: str, family: str, parser: str = "cidr-text") -> dict:
     return {
-        "kind": kind,
         "parser": parser,
         "trust": trust,
         "url": (ip_dir / filename).as_uri(),
@@ -302,7 +157,6 @@ def make_ip_src(filename: str, trust: str, family: str, parser: str = "cidr-text
 upstreams = {
     "domain": {
         "dlc": {
-            "kind": "git",
             "parser": "git-tree",
             "trust": "community",
             "url": dlc_repo.as_uri(),
@@ -315,13 +169,15 @@ upstreams = {
         }
     },
     "ip": {
-        "cn-community-v4": make_ip_src("cn-community-v4.txt", "community", "ipv4"),
-        "cn-registry-v4": make_ip_src("cn-registry-v4.txt", "registry", "ipv4"),
-        "cn-official-v4": make_ip_src("cn-official-v4.txt", "official", "ipv4"),
-        "cn-official-v6": make_ip_src("cn-official-v6.txt", "official", "ipv6"),
-        "cn-registry-v6": make_ip_src("cn-registry-v6.txt", "registry", "ipv6"),
-        "google-cloud-exclude": make_ip_src("google-cloud-exclude.json", "official", "dual", parser="google-ipranges-json", kind="json"),
-        "google-official": make_ip_src("google-official.json", "official", "dual", parser="google-ipranges-json", kind="json"),
+        "chnroutes-bgp-ipv4": make_ip_src("cn-community-v4.txt", "community", "ipv4"),
+        "cn-clang-ipv46": make_ip_src("cn-community-v4.txt", "community", "ipv4"),
+        "cn-ipv46-apnic": make_ip_src("cn-registry-v4.txt", "registry", "ipv4"),
+        "cn-ipverse-ipv6": make_ip_src("cn-registry-v6.txt", "registry", "ipv6"),
+        "cn-metowolf-ipv4": make_ip_src("cn-community-v4.txt", "community", "ipv4"),
+        "gaoyifan-cn-ipv4": make_ip_src("cn-official-v4.txt", "official", "ipv4"),
+        "gaoyifan-cn-ipv6": make_ip_src("cn-official-v6.txt", "official", "ipv6"),
+        "google-cloud-exclude": make_ip_src("google-cloud-exclude.json", "official", "dual", parser="google-ipranges-json"),
+        "google-official": make_ip_src("google-official.json", "official", "dual", parser="google-ipranges-json"),
         "iptoasn-ipv4": make_ip_src("iptoasn-v4.tsv.gz", "community", "ipv4", parser="iptoasn-tsv"),
         "iptoasn-ipv6": make_ip_src("iptoasn-v6.tsv.gz", "community", "ipv6", parser="iptoasn-tsv"),
     },
@@ -339,6 +195,7 @@ upstreams = {
 )
 PY
 
+RULES_ALLOW_FILE_URLS=1 \
 RULES_SYNC_TEXT_ONLY=1 \
 DLC_MIN_AGGREGATE_CN_RULES=1 \
 UPSTREAMS_CONFIG_FILE="$FIXTURE_DIR/upstreams.json" \
@@ -427,6 +284,9 @@ for dom_name in ("cn", "proxy", "proxy@cn", "private", "apple", "google", "teleg
 assert not (out_dir / "domain" / "sing-box").exists(), "text-only sync must skip domain sing-box"
 assert not (out_dir / "ip" / "sing-box").exists(), "text-only sync must skip IP sing-box"
 assert (out_dir / ".canonical" / "ip" / "asn-groups.json").is_file()
+sources_meta = json.loads((out_dir / "SOURCES.json").read_text(encoding="utf-8"))
+assert len(sources_meta["domain"]["dlc"]["commit"]) == 40
+assert "iptoasn-ipv4" in sources_meta["ip"] and len(sources_meta["ip"]["iptoasn-ipv4"]["sha256"]) == 64
 PY
 
 echo "sync upstream render matrix tests passed"

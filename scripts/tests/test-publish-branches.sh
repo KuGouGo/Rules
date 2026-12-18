@@ -11,13 +11,20 @@ REMOTE="$TMP_DIR/remote.git"
 REPO="$TMP_DIR/repo"
 SEED="$TMP_DIR/seed"
 BRANCHES=(surge quanx egern sing-box mihomo)
-TEMPLATE_DIR="$ROOT/templates/branch-readmes"
+TEMPLATE_DIR="$ROOT/config/branch-readmes"
 published_tree_description="分支里只有 \`README.md\`、\`domain/\` 和 \`ip/\`"
 
-grep -Fq -- "- 'templates/**'" "$ROOT/.github/workflows/build.yml" || {
-  echo "test failed: build workflow push.paths must include templates/**" >&2
+
+LICENSE_FRAGMENT="$TEMPLATE_DIR/_license.md"
+[ -f "$LICENSE_FRAGMENT" ] || {
+  echo "test failed: missing shared license fragment $LICENSE_FRAGMENT" >&2
   exit 1
 }
+grep -F '## 许可与来源' "$LICENSE_FRAGMENT" >/dev/null
+grep -F '[MIT License](https://github.com/KuGouGo/Rules/blob/main/LICENSE)' "$LICENSE_FRAGMENT" >/dev/null
+grep -F '[主 README 的许可与来源](https://github.com/KuGouGo/Rules/blob/main/README.md#许可与来源)' "$LICENSE_FRAGMENT" >/dev/null
+grep -F 'v2fly/domain-list-community' "$LICENSE_FRAGMENT" >/dev/null
+grep -F 'https://github.com/v2fly/domain-list-community/blob/master/LICENSE' "$LICENSE_FRAGMENT" >/dev/null
 
 for branch in "${BRANCHES[@]}"; do
   template="$TEMPLATE_DIR/$branch.md"
@@ -31,7 +38,7 @@ for branch in "${BRANCHES[@]}"; do
   grep -F '## 规则说明' "$template" >/dev/null
   grep -F '## 配置示例' "$template" >/dev/null
   grep -F '<!-- artifact-table -->' "$template" >/dev/null
-  grep -F '## 许可与来源' "$template" >/dev/null
+  grep -F '<!-- license-footer -->' "$template" >/dev/null
   case "$branch" in
     surge|quanx) extension=.list ;;
     egern) extension=.yaml ;;
@@ -39,11 +46,6 @@ for branch in "${BRANCHES[@]}"; do
     mihomo) extension=.mrs ;;
   esac
   grep -F "\`$extension\`" "$template" >/dev/null
-  grep -F '[主 README](https://github.com/KuGouGo/Rules/blob/main/README.md)' "$template" >/dev/null
-  grep -F '[LICENSE](https://github.com/KuGouGo/Rules/blob/main/LICENSE)' "$template" >/dev/null
-  grep -F '[THIRD_PARTY_NOTICES](https://github.com/KuGouGo/Rules/blob/main/THIRD_PARTY_NOTICES.md)' "$template" >/dev/null
-  grep -F 'v2fly/domain-list-community' "$template" >/dev/null
-  grep -F 'https://github.com/v2fly/domain-list-community/blob/master/LICENSE' "$template" >/dev/null
 done
 
 grep -F '# Rules / Quantumult X' "$TEMPLATE_DIR/quanx.md" >/dev/null
@@ -66,7 +68,7 @@ git --git-dir="$REMOTE" symbolic-ref HEAD refs/heads/main
 SOURCE_SHA="$(git -C "$SEED" rev-parse HEAD)"
 
 mkdir -p "$REPO"
-cp -R scripts templates config "$REPO/"
+cp -R scripts config "$REPO/"
 mkdir -p \
   "$REPO/.output/domain/surge" "$REPO/.output/ip/surge" \
   "$REPO/.output/domain/quanx" "$REPO/.output/ip/quanx" \
@@ -91,6 +93,8 @@ printf 'IP-CIDR,192.0.2.0/24,no-resolve\n' > "$REPO/.output/.canonical/ip/test.l
 git -C "$REPO" init -q
 git -C "$REPO" remote add origin "$REMOTE"
 git -C "$REPO" fetch origin '+refs/heads/*:refs/remotes/origin/*' >/dev/null 2>&1
+
+printf '%s\n' "$SOURCE_SHA" > "$REPO/.output/SOURCE_SHA"
 
 PUBLISH_DRY_RUN=1 ARTIFACT_SOURCE_SHA="$SOURCE_SHA" \
   "$REPO/scripts/commands/publish-branches.sh" >"$TMP_DIR/dry-run.log" 2>&1 || {
@@ -124,6 +128,15 @@ for branch in "${BRANCHES[@]}"; do
     echo "test failed: $branch missing README.md" >&2
     exit 1
   }
+  rendered_readme="$(git --git-dir="$REMOTE" show "refs/heads/$branch:README.md")"
+  grep -F '## 许可与来源' <<<"$rendered_readme" >/dev/null || {
+    echo "test failed: $branch README missing expanded license footer" >&2
+    exit 1
+  }
+  if grep -F '<!-- license-footer -->' <<<"$rendered_readme" >/dev/null; then
+    echo "test failed: $branch README left unexpanded license-footer marker" >&2
+    exit 1
+  fi
   git --git-dir="$REMOTE" cat-file -e "refs/heads/$branch:domain/test.$extension" || {
     echo "test failed: $branch missing domain/test.$extension" >&2
     exit 1
@@ -172,6 +185,42 @@ ARTIFACT_SOURCE_SHA="$SOURCE_SHA" \
   }
 grep -F 'publishing branches atomically' "$TMP_DIR/republish.log" >/dev/null
 
+FP="$(printf 'a%.0s' $(seq 1 64))"
+printf '%s\n' "$FP" > "$REPO/.output/INPUTS_FINGERPRINT"
+ARTIFACT_SOURCE_SHA="$SOURCE_SHA" \
+  "$REPO/scripts/commands/publish-branches.sh" >"$TMP_DIR/fp-publish.log" 2>&1 || {
+    echo "test failed: fingerprint-only publish failed" >&2
+    cat "$TMP_DIR/fp-publish.log" >&2
+    exit 1
+  }
+grep -F 'surge artifact tree unchanged, inputs fingerprint changed' "$TMP_DIR/fp-publish.log" >/dev/null
+for branch in "${BRANCHES[@]}"; do
+  if ! git --git-dir="$REMOTE" log -1 --format=%B "refs/heads/$branch" | grep -F "[inputs $FP]" >/dev/null; then
+    echo "test failed: $branch publish commit missing inputs fingerprint tag" >&2
+    exit 1
+  fi
+done
+git --git-dir="$REMOTE" log -1 --format=%B refs/heads/surge \
+  | python3 "$REPO/scripts/tools/inputs_fingerprint.py" extract | grep -Fx "$FP" >/dev/null || {
+    echo "test failed: inputs_fingerprint.py extract did not return the recorded fingerprint" >&2
+    exit 1
+  }
+ARTIFACT_SOURCE_SHA="$SOURCE_SHA" \
+  "$REPO/scripts/commands/publish-branches.sh" >"$TMP_DIR/fp-skip.log" 2>&1 || {
+    echo "test failed: unchanged fingerprint publish run failed" >&2
+    cat "$TMP_DIR/fp-skip.log" >&2
+    exit 1
+  }
+grep -F 'all publish branches unchanged, skip push' "$TMP_DIR/fp-skip.log" >/dev/null
+printf 'not-a-fingerprint\n' > "$REPO/.output/INPUTS_FINGERPRINT"
+if ARTIFACT_SOURCE_SHA="$SOURCE_SHA" \
+  "$REPO/scripts/commands/publish-branches.sh" >"$TMP_DIR/fp-bad.log" 2>&1; then
+  echo "test failed: publish accepted an invalid INPUTS_FINGERPRINT" >&2
+  exit 1
+fi
+grep -F 'invalid INPUTS_FINGERPRINT' "$TMP_DIR/fp-bad.log" >/dev/null
+rm -f "$REPO/.output/INPUTS_FINGERPRINT"
+
 before_stale="$(git --git-dir="$REMOTE" rev-parse refs/heads/surge)"
 if ARTIFACT_SOURCE_SHA="0000000000000000000000000000000000000000" \
   "$REPO/scripts/commands/publish-branches.sh" >"$TMP_DIR/stale.log" 2>&1; then
@@ -192,5 +241,45 @@ if ARTIFACT_SOURCE_SHA="$SOURCE_SHA" \
   exit 1
 fi
 grep -F 'no supported artifacts found in domain/sing-box' "$TMP_DIR/missing.log" >/dev/null
+printf 'srs-domain\n' > "$REPO/.output/domain/sing-box/test.srs"
+
+printf 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n' > "$REPO/.output/SOURCE_SHA"
+if ARTIFACT_SOURCE_SHA="$SOURCE_SHA" \
+  "$REPO/scripts/commands/publish-branches.sh" >"$TMP_DIR/mismatch-sha.log" 2>&1; then
+  echo "test failed: publish accepted mismatched .output/SOURCE_SHA" >&2
+  exit 1
+fi
+grep -F 'refusing mismatched artifact SOURCE_SHA' "$TMP_DIR/mismatch-sha.log" >/dev/null
+printf '%s\n' "$SOURCE_SHA" > "$REPO/.output/SOURCE_SHA"
+
+# Verify auth extraheader is passed transiently via -c and never persisted in .git/config
+FAKE_BIN="$TMP_DIR/fake-bin"
+mkdir -p "$FAKE_BIN"
+REAL_GIT="$(command -v git)"
+cat > "$FAKE_BIN/git" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "-C" ] && [ "\${3:-}" = "remote" ] && [ "\${4:-}" = "get-url" ]; then
+  printf 'https://github.com/example/rules.git\n'
+  exit 0
+fi
+for arg in "\$@"; do
+  if [ "\$arg" = "ls-remote" ] || [ "\$arg" = "push" ]; then
+    if [ -f .git/config ] && grep -qi 'extraheader' .git/config; then
+      echo "found extraheader persisted in .git/config" >&2
+      exit 99
+    fi
+    exit 0
+  fi
+done
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$FAKE_BIN/git"
+printf 'DOMAIN-SUFFIX,auth-check.example\n' >> "$REPO/.output/domain/surge/test.list"
+PATH="$FAKE_BIN:$PATH" GITHUB_TOKEN="test-secret-token" ARTIFACT_SOURCE_SHA="$SOURCE_SHA" \
+  "$REPO/scripts/commands/publish-branches.sh" >"$TMP_DIR/auth-check.log" 2>&1 || {
+    echo "test failed: auth header check failed" >&2
+    cat "$TMP_DIR/auth-check.log" >&2
+    exit 1
+  }
 
 echo "publish branches tests passed"

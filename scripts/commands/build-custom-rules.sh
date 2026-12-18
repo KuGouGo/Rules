@@ -29,8 +29,8 @@ source "$ROOT/scripts/lib/common.sh"
 source "$ROOT/scripts/lib/rules.sh"
 setup_tool_cache
 
-DOMAIN_RULE_FILES="$(list_rule_files "$ROOT/sources/custom/domain")"
-IP_RULE_FILES="$(list_rule_files "$ROOT/sources/custom/ip")"
+DOMAIN_RULE_FILES="$(list_rule_files "$ROOT/rules/domain")"
+IP_RULE_FILES="$(list_rule_files "$ROOT/rules/ip")"
 if [ -z "$DOMAIN_RULE_FILES" ] && [ -z "$IP_RULE_FILES" ]; then
   echo "no custom rule lists found, skip"; rm -f "$CUSTOM_NAMES_FILE"; exit 0
 fi
@@ -51,15 +51,14 @@ if [ -f "$ARTIFACT_ROOT/domain/rule-manifest.json" ]; then
   UPSTREAM_DOMAIN_NAMES="$(python3 "$ROOT/scripts/tools/lint-custom-rules.py" --manifest-names "$ARTIFACT_ROOT/domain/rule-manifest.json")"
 fi
 
+UPSTREAM_IP_NAMES="$(python3 "$ROOT/scripts/tools/lint-config.py" --dump-ip-artifacts | tr ' ' '\n')"
+
 is_upstream_output() {
   local base="$1" sec="$2"
   if [ "$sec" = "domain" ]; then
     [ -n "$UPSTREAM_DOMAIN_NAMES" ] && grep -Fxq "$base" <<< "$UPSTREAM_DOMAIN_NAMES"
   else
-    case "$base" in
-      cn|apple|facebook|google|netflix|twitter) return 0 ;;
-      *) return 1 ;;
-    esac
+    [ -n "$UPSTREAM_IP_NAMES" ] && grep -Fxq "$base" <<< "$UPSTREAM_IP_NAMES"
   fi
 }
 
@@ -74,7 +73,7 @@ assert_no_name_conflict() {
   if [ ${#conflicts[@]} -gt 0 ]; then
     printf 'custom rule name conflict detected for base %q\nconflicting generated files:\n' "$base" >&2
     printf '  - %s\n' "${conflicts[@]}" >&2
-    echo "rename the list to a unique name and retry: sources/custom/$sec/$base.list" >&2
+    echo "rename the list to a unique name and retry: rules/$sec/$base.list" >&2
     return 1
   fi
 }
@@ -107,16 +106,18 @@ if [ "$TEXT_ONLY_MODE" -ne 1 ]; then
 fi
 
 if [ -n "$DOMAIN_RULE_FILES" ]; then
-  domain_args=(custom-dir "$ROOT/sources/custom/domain" "$CANONICAL_STAGE_ROOT/domain" "$STAGE_ROOT/domain" "$TMP_DOMAIN_DIR")
+  domain_args=(custom-dir "$ROOT/rules/domain" "$CANONICAL_STAGE_ROOT/domain" "$STAGE_ROOT/domain" "$TMP_DOMAIN_DIR")
   if [ "$TEXT_ONLY_MODE" -ne 1 ]; then domain_args+=(--binary-inputs); fi
-  SINGBOX_RULE_SET_VERSION="${src_ver:-4}" python3 "$ROOT/scripts/tools/export-domain-rules.py" "${domain_args[@]}"
+  SINGBOX_RULE_SET_VERSION="${src_ver:-${SINGBOX_RULE_SET_VERSION:-}}" \
+    python3 "$ROOT/scripts/tools/export-domain-rules.py" "${domain_args[@]}"
 fi
 
 if [ -n "$IP_RULE_FILES" ]; then
-  ip_args=(custom-dir "$ROOT/sources/custom/ip" "$CANONICAL_STAGE_ROOT/ip" "$STAGE_ROOT/ip" "$TMP_IP_DIR")
+  ip_args=(custom-dir "$ROOT/rules/ip" "$CANONICAL_STAGE_ROOT/ip" "$STAGE_ROOT/ip" "$TMP_IP_DIR")
   if [ "$TEXT_ONLY_MODE" -ne 1 ]; then ip_args+=(--binary-inputs); fi
   if [ "$SURGE_IP_APPEND_NO_RESOLVE" != "1" ]; then ip_args+=(--omit-no-resolve); fi
-  SINGBOX_RULE_SET_VERSION="${src_ver:-4}" python3 "$ROOT/scripts/tools/normalize-ip-rules.py" "${ip_args[@]}"
+  SINGBOX_RULE_SET_VERSION="${src_ver:-${SINGBOX_RULE_SET_VERSION:-}}" \
+    python3 "$ROOT/scripts/tools/normalize-ip-rules.py" "${ip_args[@]}"
 fi
 
 if [ "$TEXT_ONLY_MODE" -ne 1 ]; then

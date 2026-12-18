@@ -7,19 +7,19 @@ on:
       - '.github/workflows/**'
       - '.github/actions/**'
       - 'Makefile'
+      - 'pyproject.toml'
       - 'config/**'
       - 'scripts/**'
-      - 'sources/custom/**'
-      - 'templates/**'
+      - 'rules/**'
   pull_request:
     paths:
       - '.github/workflows/**'
       - '.github/actions/**'
       - 'Makefile'
+      - 'pyproject.toml'
       - 'config/**'
       - 'scripts/**'
-      - 'sources/custom/**'
-      - 'templates/**'
+      - 'rules/**'
   schedule:
     - cron: '23 8 * * *'
   workflow_dispatch:
@@ -32,14 +32,19 @@ on:
         description: 'Publish generated artifacts'
         required: false
         type: boolean
-        default: true
+        default: false
+      allow_regression:
+        description: 'Allow artifact count regressions or removed files during publish'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: sync-rules-${{ github.event.pull_request.number || inputs.ref || github.ref }}
-  cancel-in-progress: false
+  group: sync-rules-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || ((github.event_name == 'workflow_dispatch' && !inputs.publish) && format('dispatch-{0}', inputs.ref) || 'publish') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   validate:
@@ -47,6 +52,9 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+    outputs:
+      sha: ${{ steps.src.outputs.sha }}
+      skip: ${{ steps.precheck.outputs.skip || 'false' }}
     steps:
       - name: Checkout
         # A local action cannot do the first checkout: the repository is not
@@ -56,29 +64,63 @@ jobs:
           ref: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 1
           persist-credentials: false
+      - name: Record source SHA
+        id: src
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Set up Python and tool cache
         uses: ./.github/actions/setup-tools
+      - name: Skip scheduled build when inputs are unchanged
+        id: precheck
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Text-only sync needs no compilers; its canonical data is identical to a full build.
+          RULES_SYNC_TEXT_ONLY=1 ./scripts/commands/sync-upstream.sh >/dev/null
+          RULES_BUILD_CUSTOM_TEXT_ONLY=1 ./scripts/commands/build-custom-rules.sh >/dev/null
+          fp="$(python3 scripts/tools/inputs_fingerprint.py compute . .output)"
+          rm -rf .output .tmp
+          skip=true
+          for branch in $(python3 scripts/tools/platform_capabilities.py shell-registry | cut -f3 | sort -u); do
+            published="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${branch}" --jq .commit.message 2>/dev/null \
+              | python3 scripts/tools/inputs_fingerprint.py extract || true)"
+            if [ "$published" != "$fp" ]; then skip=false; echo "$branch: published inputs ${published:-<none>} differ from $fp"; fi
+          done
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          if [ "$skip" = true ]; then
+            echo "::notice::Upstream data and build inputs are unchanged since the last publish ($fp); skipping the scheduled build."
+          fi
+      - name: Install pinned Python lint tools
+        if: steps.precheck.outputs.skip != 'true'
+        run: make dev-tools
       - name: Validate repository
-        run: REQUIRE_SHELLCHECK=1 make validate
+        if: steps.precheck.outputs.skip != 'true'
+        run: REQUIRE_SHELLCHECK=1 REQUIRE_PYTHON_LINT=1 make validate
       - name: Build upstream and custom rules
+        if: steps.precheck.outputs.skip != 'true'
         run: |
           ./scripts/commands/sync-upstream.sh
           ./scripts/commands/build-custom-rules.sh
           python3 scripts/tools/audit-rule-overlaps.py .output/.canonical --output .output/overlap-report.json --fail-internal --step-summary "$GITHUB_STEP_SUMMARY"
           ./scripts/commands/check-artifacts.sh
+          git rev-parse HEAD > .output/SOURCE_SHA
+          python3 scripts/tools/inputs_fingerprint.py compute . .output > .output/INPUTS_FINGERPRINT
       - name: Upload build artifacts
         if: >-
+          steps.precheck.outputs.skip != 'true' && (
           (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
           github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && inputs.publish)
+          (github.event_name == 'workflow_dispatch' && inputs.publish && (inputs.ref == 'main' || inputs.ref == 'refs/heads/main')))
         uses: ./.github/actions/upload-build
 
   publish:
     needs: validate
     if: >-
+      needs.validate.outputs.skip != 'true' && (
       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch' && inputs.publish)
+      (github.event_name == 'workflow_dispatch' && inputs.publish && (inputs.ref == 'main' || inputs.ref == 'refs/heads/main')))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -87,7 +129,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.validate.outputs.sha }}
           fetch-depth: 1
           persist-credentials: false
       - name: Set up Python
@@ -96,8 +138,28 @@ jobs:
         uses: ./.github/actions/download-build
       - name: Publish client branches
         env:
-          GITHUB_TOKEN: ${{ secrets.RULES_AUTOMATION_TOKEN || secrets.GITHUB_TOKEN }}
-        run: |
-          ARTIFACT_SOURCE_SHA="$(git rev-parse HEAD)"
-          export ARTIFACT_SOURCE_SHA
-          ./scripts/commands/publish-branches.sh
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACT_SOURCE_SHA: ${{ needs.validate.outputs.sha }}
+          RULES_ALLOW_REGRESSION: ${{ inputs.allow_regression && '1' || '0' }}
+        run: ./scripts/commands/publish-branches.sh
+
+  report:
+    needs: [validate, publish]
+    if: always() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Report scheduled sync status
+        uses: ./.github/actions/report-status
+        with:
+          status: ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && 'failure' || 'success' }}
+          title: 'Scheduled rule sync is failing'
+          token: ${{ github.token }}

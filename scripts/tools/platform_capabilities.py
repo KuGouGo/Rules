@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_CAPABILITIES_FILE = ROOT / "config" / "domain-platform-capabilities.json"
+DEFAULT_CAPABILITIES_FILE = ROOT / "config" / "platform-capabilities.json"
 SECTIONS = ("domain", "ip")
 CANONICAL_PLATFORMS = ("surge", "quanx", "egern", "sing-box", "mihomo")
 BRANCH_RE, EXT_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$"), re.compile(r"^[a-z0-9]+$")

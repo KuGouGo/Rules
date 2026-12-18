@@ -24,7 +24,7 @@ for key, platform in registry.platforms.items():
     assert selected[1][4] == platform.ip.extension
 PY
 
-python3 - <<'PY' "$ROOT/config/domain-platform-capabilities.json" "$TMP/invalid.json"
+python3 - <<'PY' "$ROOT/config/platform-capabilities.json" "$TMP/invalid.json"
 import json, sys
 from pathlib import Path
 source, target = map(Path, sys.argv[1:])
@@ -39,7 +39,7 @@ if python3 "$ROOT/scripts/tools/platform_capabilities.py" --config "$TMP/invalid
 fi
 grep -q "unsupported implementation" "$TMP/err"
 
-python3 - <<'PY' "$ROOT/config/domain-platform-capabilities.json" "$TMP/extra.json"
+python3 - <<'PY' "$ROOT/config/platform-capabilities.json" "$TMP/extra.json"
 import json, sys
 from pathlib import Path
 source, target = map(Path, sys.argv[1:])
@@ -50,7 +50,7 @@ PY
 if python3 "$ROOT/scripts/tools/platform_capabilities.py" --config "$TMP/extra.json" shell-registry >/dev/null 2>&1; then
   echo "runtime loader accepted extra platform" >&2; exit 1
 fi
-if python3 "$ROOT/scripts/tools/lint-config.py" --domain-platform-capabilities "$TMP/extra.json" >/dev/null 2>&1; then
+if python3 "$ROOT/scripts/tools/lint-config.py" --platform-capabilities "$TMP/extra.json" >/dev/null 2>&1; then
   echo "lint accepted runtime-invalid capability structure" >&2; exit 1
 fi
 

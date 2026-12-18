@@ -6,6 +6,8 @@ cd "$ROOT"
 
 # shellcheck source=scripts/lib/common.sh
 source "$ROOT/scripts/lib/common.sh"
+# shellcheck source=scripts/tests/lib/test-helpers.sh
+source "$ROOT/scripts/tests/lib/test-helpers.sh"
 
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
@@ -283,6 +285,33 @@ test_ensure_tool_rejects_sha256_mismatch_before_extract_or_exec() {
   fi
 }
 
+test_tool_is_ready_verifies_sidecar_sha256() {
+  local test_bin="$TMP_DIR/tool-ready-bin"
+  mkdir -p "$test_bin"
+  cat > "$test_bin/sing-box" <<'EOF'
+#!/usr/bin/env bash
+echo "sing-box version 1.14.9"
+EOF
+  chmod +x "$test_bin/sing-box"
+
+  if ( BIN_DIR="$test_bin" tool_is_ready sing-box 1.14.9 ); then
+    echo "test failed: tool_is_ready should fail without .sha256 sidecar" >&2
+    exit 1
+  fi
+
+  sha256_file "$test_bin/sing-box" > "$test_bin/sing-box.sha256"
+  if ! ( BIN_DIR="$test_bin" tool_is_ready sing-box 1.14.9 ); then
+    echo "test failed: tool_is_ready should succeed with matching .sha256 sidecar" >&2
+    exit 1
+  fi
+
+  printf '0000000000000000000000000000000000000000000000000000000000000000\n' > "$test_bin/sing-box.sha256"
+  if ( BIN_DIR="$test_bin" tool_is_ready sing-box 1.14.9 ); then
+    echo "test failed: tool_is_ready should fail on mismatched .sha256 sidecar" >&2
+    exit 1
+  fi
+}
+
 test_list_rule_files_sorts_lists_only
 test_list_rule_files_missing_dir_is_empty
 test_write_if_changed_replaces_different_file
@@ -295,5 +324,6 @@ test_sha256_file_uses_python_fallback_without_sha256sum
 test_parallel_downloads_preserve_failure_semantics
 test_expected_tool_sha256_covers_all_supported_platforms
 test_ensure_tool_rejects_sha256_mismatch_before_extract_or_exec
+test_tool_is_ready_verifies_sidecar_sha256
 
 echo "shell utility tests passed"

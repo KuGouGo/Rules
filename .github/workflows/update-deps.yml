@@ -2,13 +2,8 @@ name: Update dependencies
 
 on:
   schedule:
-    - cron: '17 4 * * 1'
+    - cron: '17 4 * * *'
   workflow_dispatch:
-
-permissions:
-  contents: write
-  pull-requests: write
-  actions: write
 
 concurrency:
   group: update-deps
@@ -17,25 +12,28 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          persist-credentials: true
-          token: ${{ secrets.RULES_AUTOMATION_TOKEN || secrets.GITHUB_TOKEN }}
+          persist-credentials: false
       - name: Set up Python
         uses: ./.github/actions/setup-python
       - name: Detect and apply updates
         env:
           GITHUB_TOKEN: ${{ secrets.RULES_AUTOMATION_TOKEN || secrets.GITHUB_TOKEN }}
+          # Only a PAT with Workflows write can push .github/workflows changes (e.g. actions/checkout bumps).
+          RULES_ALLOW_WORKFLOW_UPDATES: ${{ secrets.RULES_AUTOMATION_TOKEN != '' && '1' || '0' }}
         run: python3 scripts/tools/update-dependencies.py
       - name: Stop if up to date
         id: changed
         run: |
           # Only paths managed by scripts/tools/update-dependencies.py count as updates
-          if git diff --quiet -- .github scripts/lib/common.sh; then
+          if git diff --quiet -- .github scripts/lib/common.sh pyproject.toml; then
             echo 'changed=false' >> "$GITHUB_OUTPUT"
           else
             echo 'changed=true' >> "$GITHUB_OUTPUT"
@@ -43,7 +41,8 @@ jobs:
       - name: Validate and compile
         if: steps.changed.outputs.changed == 'true'
         run: |
-          REQUIRE_SHELLCHECK=1 make validate
+          make dev-tools
+          REQUIRE_SHELLCHECK=1 REQUIRE_PYTHON_LINT=1 make validate
           make build-custom-rules
       - name: Create or update pull request
         if: steps.changed.outputs.changed == 'true'
@@ -54,17 +53,18 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git checkout -B automation/dependency-updates
-          git add .github scripts/lib/common.sh
+          git add .github scripts/lib/common.sh pyproject.toml
           # Suppress the duplicate pull_request Sync Rules run; validation runs
           # via the explicit workflow_dispatch below, which ignores [skip ci].
           git diff --cached --quiet || git commit -m 'chore: bump compilers and actions' -m '[skip ci]'
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
 
           # The 2026-10-12 and 2026-10-19 runs passed validation, then died here:
           # GITHUB_TOKEN can have contents:write and still be refused when the commit
           # changes .github/workflows, because that push requires the workflows scope.
           if ! git push --force-with-lease origin automation/dependency-updates; then
             if git diff-tree --no-commit-id --name-only -r HEAD | grep -q '^\.github/workflows/'; then
-              echo "::error::Push rejected while the commit changes a workflow file. Set RULES_AUTOMATION_TOKEN to a classic PAT with repo and workflow scopes. The default GITHUB_TOKEN cannot push .github/workflows changes." >&2
+              echo "::error::Push rejected while the commit changes a workflow file. Set RULES_AUTOMATION_TOKEN to a repo-scoped fine-grained PAT with Contents, Pull requests, Actions, and Workflows set to Read and write. The default GITHUB_TOKEN cannot push .github/workflows changes." >&2
             else
               echo "::error::Push rejected. Check that the checkout token can write refs/heads/automation/dependency-updates." >&2
             fi
@@ -98,6 +98,7 @@ jobs:
         if: steps.changed.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.RULES_AUTOMATION_TOKEN || secrets.GITHUB_TOKEN }}
+          HAS_PAT: ${{ secrets.RULES_AUTOMATION_TOKEN != '' }}
         run: |
           set -euo pipefail
           for attempt in $(seq 1 60); do
@@ -107,12 +108,16 @@ jobs:
             if [ -n "$run_id" ]; then
               echo "watching validation run $run_id"
               gh run watch "$run_id" --exit-status
-              if ! gh pr merge automation/dependency-updates --squash --delete-branch --body ''; then
+              # Compiler, action and dev-tool bumps all merge automatically once
+              # the dispatched Sync Rules validation (full build + artifact guards) passes.
+              if ! gh pr merge automation/dependency-updates --squash --delete-branch --match-head-commit "$VALIDATION_SHA" --body ''; then
                 echo "::error::Validation passed but the pull request was not merged. Enable Settings → Actions → General → Allow GitHub Actions to create and approve pull requests, and allow this workflow to bypass branch protection if main is protected." >&2
                 gh pr view automation/dependency-updates --json url,mergeStateStatus,reviewDecision,statusCheckRollup >&2 || true
                 exit 1
               fi
-              gh workflow run 'Sync Rules' --ref main -f ref=main -f publish=true
+              if [ "${HAS_PAT:-false}" != "true" ]; then
+                gh workflow run 'Sync Rules' --ref main -f ref=main -f publish=true
+              fi
               exit 0
             fi
             echo "waiting for validation run (attempt $attempt/60)"
@@ -120,3 +125,24 @@ jobs:
           done
           echo '::error::Sync Rules was dispatched but never left the queue. A GITHUB_TOKEN cannot start another workflow; set RULES_AUTOMATION_TOKEN to a PAT with actions:write.' >&2
           exit 1
+
+  report:
+    needs: update
+    if: always() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Report dependency update status
+        uses: ./.github/actions/report-status
+        with:
+          status: ${{ (needs.update.result == 'failure' || needs.update.result == 'cancelled') && 'failure' || 'success' }}
+          title: 'Scheduled dependency update is failing'
+          token: ${{ github.token }}

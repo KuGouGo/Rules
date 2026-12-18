@@ -102,9 +102,11 @@ rule-providers:
 | `domain/proxy` | 境外常见网站与服务域名总集 | 代理 |
 | `domain/proxy@cn` | 境外服务设在国内的可直连域名（不含已在 `domain/cn` 中的条目） | 直连（置于 `domain/proxy` 之前） |
 | `domain/private` | 局域网、本机与路由器等内网域名 | 直连 |
-| `domain/fakeip-filter` | Fake-IP 跳过列表（局域网设备、系统时间同步、网络检测、游戏语音及本地登录回调域名）。mihomo（`fake-ip-filter` rule-provider）与 sing-box DNS 规则可直接订阅返回真实 IP；Surge 中 `RULE-SET` 仅作用于分流，跳过 Fake-IP 解析仍需在 `[General]` 中配置 `always-real-ip` | Fake-IP 过滤 / 直连 |
+| `domain/fakeip-filter` | Fake-IP 跳过列表（局域网设备、系统时间同步、网络检测、游戏语音及本地登录回调域名） | Fake-IP 过滤 / 直连 |
 | `ip/cn` | 中国大陆 IPv4 / IPv6 地址段。融合多源国内运营商路由并补齐云上贵州等大陆落地网段，同时排除中资云厂商海外机房 IP，避免香港、新加坡等境外节点误判为直连 | 直连 |
 | `ip/private` | 局域网、本机环回与保留内网 IP 地址段 | 直连 |
+
+> **Fake-IP 说明**：mihomo（`fake-ip-filter` rule-provider）与 sing-box DNS 规则可直接订阅 `domain/fakeip-filter` 返回真实 IP；Surge 中 `RULE-SET` 仅作用于分流，跳过 Fake-IP 解析仍需在 `[General]` 中配置 `always-real-ip`。Surge 与 Quantumult X 的通配符降级规则中 `*` 可跨点号匹配，会略微放宽单段正则范围（适用于 Fake-IP 过滤场景）。
 
 ### 2. 场景分类规则
 
@@ -175,6 +177,71 @@ rule-providers:
 9. IP 规则与兜底：ip/telegram、ip/netflix、ip/facebook、ip/twitter、ip/google、ip/apple（按需）→ ip/cn（直连）→ 兜底策略
 ```
 
+## 开发与自动化
+
+<details>
+<summary>查看本地开发、构建命令与 CI 自动化说明</summary>
+
+### 目录结构
+
+- `rules/domain/`、`rules/ip/`：自维护自定义规则列表
+- `config/`：上游源配置、发布策略、平台能力矩阵与分支 README 模板
+- `scripts/`：同步、构建、校验、发布脚本与自动化测试
+
+### 环境要求
+
+- **Bash ≥ 5**（macOS 自带 Bash 3.2，请先 `brew install bash` 并确保其在 `PATH` 中位于 `/bin/bash` 之前）
+- **Python ≥ 3.11**
+- **Git ≥ 2.31**
+- **shellcheck**（本地可选，CI 中强制；macOS 可通过 `brew install shellcheck` 安装）
+- **ruff / mypy**（本地可选，CI 中强制；`make dev-tools` 会按 `pyproject.toml` 中 `dev` 依赖组的固定版本安装到 `.venv`）
+
+### 常用命令
+
+```bash
+make dev-tools                 # 安装固定版本的 ruff 与 mypy 到 .venv
+make lint                      # 运行 shell、Python（含 ruff / mypy）、配置与自定义规则检查
+make test                      # 运行全部 shell 与 Python 单元测试
+make validate                  # 运行 lint + test
+make build-custom-rules        # 构建自定义规则（含二进制编译）
+make build-custom-rules-text   # 仅构建自定义文本规则，不下载二进制编译器
+make clean                     # 清理生成产物与临时目录
+```
+
+本地完整构建上游与自定义规则并校验产物：
+
+```bash
+./scripts/commands/sync-upstream.sh
+./scripts/commands/build-custom-rules.sh
+./scripts/commands/check-artifacts.sh
+```
+
+### 自动化机制
+
+- **每日构建**：定时任务先以纯文本模式同步上游并计算输入指纹（构建代码树 + 规范化规则数据）。若与各发布分支提交信息中记录的 `[inputs …]` 一致，则跳过完整验证、编译与发布；手动触发和 push 始终完整构建。
+- **依赖更新**：每日检查 sing-box / mihomo 编译器、GitHub Actions（自动跟随新大版本；配置 PAT 后连 `actions/checkout` 一并升级）与 ruff / mypy 的新版本，生成 PR 并触发完整验证，通过后自动合并。
+- **失败告警**：定时同步或依赖更新失败时自动创建 `automation-failure` Issue，后续运行成功后自动关闭。
+
+</details>
+
 ## 许可与来源
 
-仓库代码、文档及自维护规则采用 [MIT License](LICENSE) 授权。第三方上游数据及其转换产物遵循各自原有许可，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+仓库代码、脚本、文档及自维护规则（[`rules/`](rules)）采用 [MIT License](LICENSE) 授权。其中 [`rules/ip/cloudflare.list`](rules/ip/cloudflare.list) 收录 [Cloudflare 官方公开 IP 范围](https://www.cloudflare.com/ips/)，[`rules/ip/telegram.list`](rules/ip/telegram.list) 收录 [Telegram 官方公开 CIDR](https://core.telegram.org/resources/cidr.txt) 及相关网络段。
+
+生成的规则数据及其转换产物仍遵循各上游项目的版权与许可条款（其中 `ip/cn` 包含 CC BY-SA 4.0 数据，二次分发时须署名并以相同协议共享），如需二次分发请自行核实对应协议。
+
+<details>
+<summary>查看完整上游数据源与许可清单</summary>
+
+| 规则类别 | 上游来源 | 说明与许可 |
+| --- | --- | --- |
+| 域名规则 (`domain/*`) | [v2fly/domain-list-community](https://github.com/v2fly/domain-list-community) | 社区维护的域名分流规则库（MIT License） |
+| 中国大陆 IP (`ip/cn`) | [Clang.CN](https://ispip.clang.cn/) | [中国 IPv4/IPv6 合并列表](https://ispip.clang.cn/all_cn_ipv46.txt)与 [APNIC 分配基线](https://ispip.clang.cn/all_cn_ipv46_apnic.txt)（未找到许可声明） |
+| 中国大陆 IP (`ip/cn`) | [gaoyifan/china-operator-ip](https://github.com/gaoyifan/china-operator-ip) | 每日更新的中国运营商 IP 段（MIT License） |
+| 中国大陆 IP (`ip/cn`) | [misakaio/chnroutes2](https://github.com/misakaio/chnroutes2) | 中国大陆路由 IP 段（CC-BY-SA-4.0） |
+| 中国大陆 IP (`ip/cn`) | [metowolf/iplist](https://github.com/metowolf/iplist) | 中国内地 IPv4 补充列表（`data/special/china.txt`，未找到许可声明） |
+| 中国大陆 IP (`ip/cn`) | [ipverse/country-ip-blocks](https://github.com/ipverse/country-ip-blocks) | 中国 IPv6 聚合列表（`country/cn/ipv6-aggregated.txt`，CC0-1.0） |
+| Google 服务 IP (`ip/google`) | [Google Official IP Ranges](https://support.google.com/a/answer/10026322) | Google 官方公开网段（`goog.json` 剔除 GCP 客户段 `cloud.json`） |
+| 服务 IP 与出海云过滤 (`ip/apple`、`ip/facebook`、`ip/netflix`、`ip/twitter`、`ip/cn`) | [iptoasn.com](https://iptoasn.com/) | IP 与 ASN 归属数据库（PDDL v1.0） |
+
+</details>

@@ -39,31 +39,27 @@
     "^APPLE-AOS",
     "^APPLE-AS",
     "^Apple Inc\\."
-   ],
-   "max_auto_add": 2
+   ]
   },
   "facebook": {
    "exclude": [],
    "include": [
     "^FACEBOOK\\b"
-   ],
-   "max_auto_add": 2
+   ]
   },
   "netflix": {
    "exclude": [],
    "include": [
-    "NETFLIX",
+    "^NETFLIX\\b",
     "^AS-NFLXCORP"
-   ],
-   "max_auto_add": 2
+   ]
   },
   "twitter": {
    "exclude": [],
    "include": [
     "^TWITTER\\b",
-    "Twitter Inc\\."
-   ],
-   "max_auto_add": 2
+    "^Twitter Inc\\."
+   ]
   }
  },
  "cn_exclude_registry_asns": [
@@ -100,7 +96,6 @@
     "min_raw_bytes": 1024,
     "requirement": "required"
    },
-   "kind": "git",
    "parser": "git-tree",
    "trust": "community",
    "url": "https://github.com/v2fly/domain-list-community.git"
@@ -114,7 +109,6 @@
     "min_raw_bytes": 30000,
     "requirement": "required"
    },
-   "kind": "text",
    "parser": "cidr-text",
    "trust": "community",
    "url": "https://raw.githubusercontent.com/misakaio/chnroutes2/master/chnroutes.txt"
@@ -126,7 +120,6 @@
     "min_raw_bytes": 85000,
     "requirement": "required"
    },
-   "kind": "text",
    "parser": "cidr-text",
    "trust": "community",
    "url": "https://ispip.clang.cn/all_cn_ipv46.txt"
@@ -138,7 +131,6 @@
     "min_raw_bytes": 50000,
     "requirement": "required"
    },
-   "kind": "text",
    "parser": "cidr-text",
    "trust": "registry",
    "url": "https://ispip.clang.cn/all_cn_ipv46_apnic.txt"
@@ -150,7 +142,6 @@
     "min_raw_bytes": 20000,
     "requirement": "required"
    },
-   "kind": "text",
    "parser": "cidr-text",
    "trust": "registry",
    "url": "https://raw.githubusercontent.com/ipverse/country-ip-blocks/master/country/cn/ipv6-aggregated.txt"
@@ -162,7 +153,6 @@
     "min_raw_bytes": 65000,
     "requirement": "required"
    },
-   "kind": "text",
    "parser": "cidr-text",
    "trust": "community",
    "url": "https://raw.githubusercontent.com/metowolf/iplist/master/data/special/china.txt"
@@ -174,7 +164,6 @@
     "min_raw_bytes": 45000,
     "requirement": "required"
    },
-   "kind": "text",
    "parser": "cidr-text",
    "trust": "official",
    "url": "https://raw.githubusercontent.com/gaoyifan/china-operator-ip/ip-lists/china.txt"
@@ -186,7 +175,6 @@
     "min_raw_bytes": 15000,
     "requirement": "required"
    },
-   "kind": "text",
    "parser": "cidr-text",
    "trust": "official",
    "url": "https://raw.githubusercontent.com/gaoyifan/china-operator-ip/ip-lists/china6.txt"
@@ -198,7 +186,6 @@
     "min_raw_bytes": 30000,
     "requirement": "required"
    },
-   "kind": "json",
    "parser": "google-ipranges-json",
    "trust": "official",
    "url": "https://www.gstatic.com/ipranges/cloud.json"
@@ -210,7 +197,6 @@
     "min_raw_bytes": 3000,
     "requirement": "required"
    },
-   "kind": "json",
    "parser": "google-ipranges-json",
    "trust": "official",
    "url": "https://www.gstatic.com/ipranges/goog.json"
@@ -222,7 +208,6 @@
     "min_raw_bytes": 5000000,
     "requirement": "required"
    },
-   "kind": "text",
    "parser": "iptoasn-tsv",
    "trust": "community",
    "url": "https://iptoasn.com/data/ip2asn-v4-u32.tsv.gz"
@@ -234,7 +219,6 @@
     "min_raw_bytes": 1500000,
     "requirement": "required"
    },
-   "kind": "text",
    "parser": "iptoasn-tsv",
    "trust": "community",
    "url": "https://iptoasn.com/data/ip2asn-v6.tsv.gz"

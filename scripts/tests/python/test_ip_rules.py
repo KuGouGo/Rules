@@ -1,9 +1,7 @@
-import ipaddress
 import tempfile
 import unittest
 from pathlib import Path
 
-import _paths
 from ip_rules import (
     cidr_is_global_fast,
     collapse_cidr_strings,
@@ -29,6 +27,20 @@ class IpRulesTest(unittest.TestCase):
         for bad in ("not-an-ip", "192.0.2.0/33", "192.0.2.0/08", "2001:db8::/129", "192.0.2.0/-1"):
             with self.assertRaises(ValueError, msg=bad):
                 parse_cidr_interval(bad)
+
+    def test_parse_cidr_interval_strict_and_min_prefix(self):
+        self.assertEqual(parse_cidr_interval("192.0.2.0/24", strict=True), (4, 0xC0000200, 0xC00002FF, 24))
+        self.assertEqual(parse_cidr_interval("192.0.2.5", strict=True), (4, 0xC0000205, 0xC0000205, 32))
+        with self.assertRaisesRegex(ValueError, "host bits set"):
+            parse_cidr_interval("192.0.2.1/24", strict=True)
+        with self.assertRaisesRegex(ValueError, "host bits set"):
+            parse_cidr_interval("2001:db8::1/32", strict=True)
+        self.assertEqual(parse_cidr_interval("1.0.0.0/8", strict=True, min_prefix=(8, 16))[3], 8)
+        self.assertEqual(parse_cidr_interval("2606::/16", strict=True, min_prefix=(8, 16))[3], 16)
+        with self.assertRaisesRegex(ValueError, "shorter than minimum"):
+            parse_cidr_interval("1.0.0.0/7", min_prefix=(8, 16))
+        with self.assertRaisesRegex(ValueError, "shorter than minimum"):
+            parse_cidr_interval("2000::/15", min_prefix=(8, 16))
 
     def test_merge_and_subtract_intervals(self):
         self.assertEqual(merge_intervals([]), [])
@@ -79,13 +91,12 @@ class IpRulesTest(unittest.TestCase):
         ):
             ver, s, e, _ = parse_cidr_interval(cidr)
             self.assertEqual(cidr_is_global_fast(ver, s, e, cidr), expected, cidr)
-        for cidr in ("0.0.0.0/1", "100.64.0.0/9", "192.168.0.0/15", "fe00::/7"):
+        for cidr in ("0.0.0.0/1", "10.0.0.0/7", "100.64.0.0/9", "192.168.0.0/15", "fe00::/7", "fc00::/6", "::/0"):
             ver, s, e, _ = parse_cidr_interval(cidr)
-            self.assertEqual(
-                cidr_is_global_fast(ver, s, e, cidr),
-                ipaddress.ip_network(cidr, strict=False).is_global,
-                cidr,
-            )
+            self.assertFalse(cidr_is_global_fast(ver, s, e, cidr), cidr)
+        for cidr in ("192.0.0.9/32", "2001:3::/32", "2001:20::/28"):
+            ver, s, e, _ = parse_cidr_interval(cidr)
+            self.assertTrue(cidr_is_global_fast(ver, s, e, cidr), cidr)
 
     def test_parse_classical_ip_intervals(self):
         with tempfile.TemporaryDirectory() as tmp:

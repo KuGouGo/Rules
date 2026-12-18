@@ -26,10 +26,6 @@ write_if_changed() {
   if [ -f "$2" ] && cmp -s "$1" "$2"; then rm -f "$1"; else mv "$1" "$2"; fi
 }
 
-write_if_nonempty_or_remove() {
-  if [ ! -s "$1" ]; then rm -f "$1" "$2"; else write_if_changed "$1" "$2"; fi
-}
-
 list_files_by_extension() {
   if [ -d "$1" ]; then find "$1" -maxdepth 1 -type f -name "*.${2}" | sort; fi
 }
@@ -131,7 +127,15 @@ probe_matches_version() {
   esac
 }
 
-tool_is_ready() { [ -x "$BIN_DIR/$1" ] && probe_matches_version "$1" "$(tool_version_probe "$1" "$BIN_DIR/$1")" "$2"; }
+tool_is_ready() {
+  local bin="$BIN_DIR/$1" sidecar="$BIN_DIR/$1.sha256" expected actual
+  [ -x "$bin" ] && [ -f "$sidecar" ] || return 1
+  expected="$(tr -d '[:space:]' < "$sidecar")"
+  [ -n "$expected" ] || return 1
+  actual="$(sha256_file "$bin")" || return 1
+  [ "$actual" = "$expected" ] || return 1
+  probe_matches_version "$1" "$(tool_version_probe "$1" "$bin")" "$2"
+}
 
 expected_tool_sha256() {
   local tool="$1" platform="$2" digest=""
@@ -193,6 +197,8 @@ ensure_tool() {
   probe="$(tool_version_probe "$tool" "$temp_bin")"
   if ! probe_matches_version "$tool" "$probe" "$version"; then echo "unexpected $tool version probe: $probe" >&2; discard_dl; return 1; fi
   mv -f "$temp_bin" "$BIN_DIR/$tool"
+  sha256_file "$BIN_DIR/$tool" > "$BIN_DIR/$tool.sha256.tmp"
+  mv -f "$BIN_DIR/$tool.sha256.tmp" "$BIN_DIR/$tool.sha256"
   discard_dl
 }
 
