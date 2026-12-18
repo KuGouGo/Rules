@@ -31,7 +31,7 @@ jobs:
         id: changed
         run: |
           # Only paths managed by scripts/tools/update-dependencies.py count as updates
-          if git diff --quiet -- .github scripts/lib/common.sh; then
+          if git diff --quiet -- .github scripts/lib/common.sh requirements-dev.txt; then
             echo 'changed=false' >> "$GITHUB_OUTPUT"
           else
             echo 'changed=true' >> "$GITHUB_OUTPUT"
@@ -50,7 +50,7 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git checkout -B automation/dependency-updates
-          git add .github scripts/lib/common.sh
+          git add .github scripts/lib/common.sh requirements-dev.txt
           # Suppress the duplicate pull_request Sync Rules run; validation runs
           # via the explicit workflow_dispatch below, which ignores [skip ci].
           git diff --cached --quiet || git commit -m 'chore: bump compilers and actions' -m '[skip ci]'
@@ -89,11 +89,6 @@ jobs:
             echo "::error::Could not dispatch Sync Rules. The job token needs actions:write; the default GITHUB_TOKEN also cannot trigger another workflow, so RULES_AUTOMATION_TOKEN must be a PAT." >&2
             exit 1
           fi
-          if git diff --name-only origin/main..HEAD | grep -qx 'scripts/lib/common.sh'; then
-            echo "COMPILER_CHANGED=true" >> "$GITHUB_ENV"
-          else
-            echo "COMPILER_CHANGED=false" >> "$GITHUB_ENV"
-          fi
           echo "VALIDATION_SHA=$SHA" >> "$GITHUB_ENV"
           echo "Validation dispatched for $SHA"
       - name: Wait for validation and merge
@@ -110,11 +105,8 @@ jobs:
             if [ -n "$run_id" ]; then
               echo "watching validation run $run_id"
               gh run watch "$run_id" --exit-status
-              if [ "${COMPILER_CHANGED:-false}" = "true" ]; then
-                gh pr comment automation/dependency-updates --body 'compiler bump requires manual review' || true
-                echo '::notice::compiler bump requires manual review'
-                exit 0
-              fi
+              # Compiler, action and dev-tool bumps all merge automatically once
+              # the dispatched Sync Rules validation (full build + artifact guards) passes.
               if ! gh pr merge automation/dependency-updates --squash --delete-branch --match-head-commit "$VALIDATION_SHA" --body ''; then
                 echo "::error::Validation passed but the pull request was not merged. Enable Settings → Actions → General → Allow GitHub Actions to create and approve pull requests, and allow this workflow to bypass branch protection if main is protected." >&2
                 gh pr view automation/dependency-updates --json url,mergeStateStatus,reviewDecision,statusCheckRollup >&2 || true

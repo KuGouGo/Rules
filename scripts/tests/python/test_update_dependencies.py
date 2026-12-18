@@ -12,11 +12,28 @@ SPEC = importlib.util.spec_from_file_location(
     "update_dependencies",
     _paths.TOOLS_DIR / "update-dependencies.py",
 )
-updater = importlib.util.module_from_spec(SPEC)
+updater = importlib.util.module_from_spec(SPEC) if SPEC else None
+assert SPEC is not None and SPEC.loader is not None and updater is not None
 SPEC.loader.exec_module(updater)
 
 
 class UpdateDependenciesTests(unittest.TestCase):
+    def test_update_dev_tools_bumps_pinned_versions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            req = root / "requirements-dev.txt"
+            req.write_text("# pinned\nruff==0.1.0\nmypy==1.0.0\n", encoding="utf-8")
+            with mock.patch.object(updater, "ROOT", root):
+                changed = updater.update_dev_tools({"ruff": "0.2.0", "mypy": "1.0.0"})
+            self.assertEqual(changed, ["dev-tool ruff 0.1.0 -> 0.2.0"])
+            self.assertEqual(req.read_text(encoding="utf-8"), "# pinned\nruff==0.2.0\nmypy==1.0.0\n")
+
+    def test_update_dev_tools_requires_pinned_lines(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "requirements-dev.txt").write_text("ruff==0.1.0\n", encoding="utf-8")
+            with mock.patch.object(updater, "ROOT", root), self.assertRaisesRegex(RuntimeError, "mypy"):
+                updater.update_dev_tools({"ruff": "0.1.0", "mypy": "1.0.0"})
     def test_action_lookup_failure_keeps_files_unwritten(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -33,13 +50,13 @@ class UpdateDependenciesTests(unittest.TestCase):
             with mock.patch.object(updater, "ROOT", root), \
                 mock.patch.object(updater, "ACTION_FILES", [workflow]), \
                 mock.patch.object(updater, "latest_release", return_value="9.9.9"), \
+                mock.patch.object(updater, "latest_pypi_version", return_value="9.9.9"), \
                 mock.patch.object(
                     updater,
                     "latest_tag_in_major",
                     side_effect=RuntimeError("lookup failed"),
-                ):
-                with self.assertRaisesRegex(RuntimeError, "lookup failed"):
-                    updater.main()
+                ), self.assertRaisesRegex(RuntimeError, "lookup failed"):
+                updater.main()
 
             self.assertEqual(original_common, common.read_text(encoding="utf-8"))
             self.assertEqual(original_workflow, workflow.read_text(encoding="utf-8"))
@@ -103,9 +120,8 @@ class UpdateDependenciesTests(unittest.TestCase):
                         "actions/checkout": ("v7.0.1", "c" * 40),
                         "actions/cache": ("v6.1.0", "d" * 40),
                     }[repo],
-                ):
-                with self.assertRaisesRegex(RuntimeError, "workflow file"):
-                    updater.update_actions()
+                ), self.assertRaisesRegex(RuntimeError, "workflow file"):
+                updater.update_actions()
 
             # One blocked file must not leave the other action half-updated.
             self.assertEqual(original_workflow, workflow.read_text(encoding="utf-8"))
@@ -196,9 +212,8 @@ class UpdateDependenciesTests(unittest.TestCase):
                 },
             }
 
-            with mock.patch.object(updater, "ROOT", root):
-                with self.assertRaisesRegex(RuntimeError, "mihomo-darwin-arm64-v1.20.0.gz"):
-                    updater.update_compilers(resolved=resolved, digests=digests)
+            with mock.patch.object(updater, "ROOT", root), self.assertRaisesRegex(RuntimeError, "mihomo-darwin-arm64-v1.20.0.gz"):
+                updater.update_compilers(resolved=resolved, digests=digests)
 
             self.assertEqual(original, common.read_text(encoding="utf-8"))
 
@@ -229,9 +244,8 @@ class UpdateDependenciesTests(unittest.TestCase):
                 },
             }
 
-            with mock.patch.object(updater, "ROOT", root):
-                with self.assertRaisesRegex(RuntimeError, "SHA-256"):
-                    updater.update_compilers(resolved=resolved, digests=digests)
+            with mock.patch.object(updater, "ROOT", root), self.assertRaisesRegex(RuntimeError, "SHA-256"):
+                updater.update_compilers(resolved=resolved, digests=digests)
 
             self.assertEqual(original, common.read_text(encoding="utf-8"))
 

@@ -30,6 +30,17 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _RELEASE_ASSETS: dict[str, dict[str, str]] = {}
 ACTION_FILES = sorted([*ROOT.glob(".github/workflows/*.yml"), *ROOT.glob(".github/workflows/*.yaml"), *ROOT.glob(".github/actions/**/action.yml"), *ROOT.glob(".github/actions/**/action.yaml")])
 TRACKED_ACTIONS = {"actions/setup-python": 7, "actions/cache": 6, "actions/upload-artifact": 7, "actions/download-artifact": 8}
+DEV_REQUIREMENTS = "requirements-dev.txt"
+DEV_TOOLS = ("ruff", "mypy")
+
+
+def latest_pypi_version(name: str) -> str:
+    req = urllib.request.Request(f"https://pypi.org/pypi/{name}/json", headers={"Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as resp: payload = json.load(resp)
+    version = payload.get("info", {}).get("version")
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9][0-9A-Za-z.+!-]*", version):
+        raise RuntimeError(f"PyPI returned an invalid version for {name}: {version!r}")
+    return version
 
 
 def latest_release(repo: str) -> str:
@@ -86,6 +97,7 @@ def update_compilers(resolved: dict[str, str] | None = None, digests: dict[str, 
                 raise RuntimeError(f"{path} 缺少 {repo} 的校验和变量: {', '.join(missing_vars)}")
             repo_digests = digest_map.get(repo, {})
             for sha_var, asset_tpl, sm in sha_matches:
+                assert sm is not None
                 asset_name = asset_tpl.format(version=latest)
                 expected_digest = repo_digests.get(asset_name)
                 if not isinstance(expected_digest, str) or not SHA256_RE.fullmatch(expected_digest):
@@ -129,12 +141,30 @@ def update_actions(resolved: dict[str, tuple[str, str]] | None = None, skip_work
     return changed
 
 
+def update_dev_tools(resolved: dict[str, str] | None = None) -> list[str]:
+    path = ROOT / DEV_REQUIREMENTS
+    if not path.is_file(): return []
+    if resolved is None: resolved = {name: latest_pypi_version(name) for name in DEV_TOOLS}
+    src, changed = path.read_text(encoding="utf-8"), []
+    for name in DEV_TOOLS:
+        m = re.search(rf"^{re.escape(name)}==(\S+)$", src, re.M)
+        if not m: raise RuntimeError(f"{path} is missing a pinned {name}==<version> line")
+        latest = resolved[name]
+        if m.group(1) != latest:
+            src = src[:m.start(1)] + latest + src[m.end(1):]
+            changed.append(f"dev-tool {name} {m.group(1)} -> {latest}")
+    if changed: path.write_text(src, encoding="utf-8")
+    return changed
+
+
 def main() -> int:
-    with ThreadPoolExecutor(max_workers=len(COMPILERS) + len(TRACKED_ACTIONS)) as pool:
+    with ThreadPoolExecutor(max_workers=len(COMPILERS) + len(TRACKED_ACTIONS) + len(DEV_TOOLS)) as pool:
         cf = {r: pool.submit(latest_release, r) for r in COMPILERS.values()}
         af = {r: pool.submit(latest_tag_in_major, r, m) for r, m in TRACKED_ACTIONS.items()}
+        df = {n: pool.submit(latest_pypi_version, n) for n in DEV_TOOLS}
         compilers, actions = {r: f.result() for r, f in cf.items()}, {r: f.result() for r, f in af.items()}
-    changed = update_compilers(compilers) + update_actions(actions)
+        dev_tools = {n: f.result() for n, f in df.items()}
+    changed = update_compilers(compilers) + update_actions(actions) + update_dev_tools(dev_tools)
     print("\n".join(f"updated: {ln}" for ln in changed) if changed else "up-to-date")
     return 0
 

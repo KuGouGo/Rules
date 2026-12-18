@@ -183,11 +183,13 @@ rule-providers:
 - **Python ≥ 3.11**
 - **Git ≥ 2.31**
 - **shellcheck**（本地可选，CI 中强制；macOS 可通过 `brew install shellcheck` 安装）
+- **ruff / mypy**（本地可选，CI 中强制；`make dev-tools` 会按 `requirements-dev.txt` 的固定版本安装到 `.venv`）
 
 ### 常用命令
 
 ```bash
-make lint                      # 运行 shell、Python、配置与自定义规则检查
+make dev-tools                 # 安装固定版本的 ruff 与 mypy 到 .venv
+make lint                      # 运行 shell、Python（含 ruff / mypy）、配置与自定义规则检查
 make test                      # 运行全部 shell 与 Python 单元测试
 make validate                  # 运行 lint + test
 make build-custom-rules        # 构建自定义规则（含二进制编译）
@@ -202,6 +204,11 @@ make clean                     # 清理生成产物与临时目录
 ./scripts/commands/build-custom-rules.sh
 ./scripts/commands/check-artifacts.sh
 ```
+
+### 自动化
+
+- **每日构建**：定时任务先以纯文本模式同步上游并计算输入指纹（构建代码树 + 规范化规则数据）。若与各发布分支提交信息中记录的 `[inputs …]` 一致，则跳过完整验证、编译与发布；手动触发和 push 始终完整构建。
+- **依赖更新**：每周检查 sing-box / mihomo 编译器、GitHub Actions 与 ruff / mypy 的新版本，生成 PR 并触发完整验证，通过后自动合并。
 
 ## 许可与来源
 
