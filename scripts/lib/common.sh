@@ -26,10 +26,6 @@ write_if_changed() {
   if [ -f "$2" ] && cmp -s "$1" "$2"; then rm -f "$1"; else mv "$1" "$2"; fi
 }
 
-write_if_nonempty_or_remove() {
-  if [ ! -s "$1" ]; then rm -f "$1" "$2"; else write_if_changed "$1" "$2"; fi
-}
-
 list_files_by_extension() {
   if [ -d "$1" ]; then find "$1" -maxdepth 1 -type f -name "*.${2}" | sort; fi
 }

@@ -324,9 +324,6 @@ def main() -> int:
         sp_custom.add_argument(arg)
     sp_custom.add_argument("--binary-inputs", action="store_true")
     a = p.parse_args()
-    if trace := os.environ.get("RULES_TRACE_DOMAIN_CLI_FILE"):
-        Path(trace).parent.mkdir(parents=True, exist_ok=True)
-        with Path(trace).open("a", encoding="utf-8") as fh: fh.write(f"{a.cmd}\n")
     try:
         if a.cmd == "export": export_lists(Path(a.data_dir), Path(a.output_dir), Path(a.publish_policy) if a.publish_policy else None)
         elif a.cmd == "normalize-classical": _write_lines([f"{r.kind},{r.value}" for r in _parse_classical(Path(a.input_file))], Path(a.output_file))

@@ -21,13 +21,7 @@ detect_compile_jobs() {
   printf '%s' "$cpus"
 }
 
-normalize_custom_domain_source() { python3 "$ROOT/scripts/tools/export-domain-rules.py" normalize-classical "$1" "$2"; }
-render_surge_domain_ruleset_from_rules() { python3 "$ROOT/scripts/tools/export-domain-rules.py" surge-list "$1" "$2"; }
-render_quanx_domain_ruleset_from_rules() { python3 "$ROOT/scripts/tools/export-domain-rules.py" quanx-list "$1" "$2" "$3"; }
-render_egern_domain_ruleset_from_rules() { python3 "$ROOT/scripts/tools/export-domain-rules.py" egern-yaml "$1" "$2"; }
 render_domain_rule_dir_to_text_platform_dirs() { python3 "$ROOT/scripts/tools/export-domain-rules.py" text-platform-dirs "$1" "$2" "$3" "$4"; }
-build_domain_json_from_rules() { python3 "$ROOT/scripts/tools/export-domain-rules.py" singbox-json "$1" "$2"; }
-build_mihomo_domain_text_from_rules() { python3 "$ROOT/scripts/tools/export-domain-rules.py" mihomo-text "$1" "$2"; }
 
 stage_domain_canonical_rules() {
   rm -rf "$2"; mkdir -p "$2"
@@ -82,37 +76,6 @@ build_domain_artifacts_from_rule_dir() {
   if [ "$built" -eq 0 ]; then echo "warning: no mihomo domain artifacts were generated" >&2; fi
 }
 
-normalize_ip_rule_source() {
-  python3 "$ROOT/scripts/tools/normalize-ip-rules.py" custom-source "$1" "$3"
-  render_ip_plain_to_surge_list "$3" "$2"
-}
-
-normalize_ip_surge_list_to_plain() {
-  local raw="${2}.raw"
-  awk -F, '!/^[[:space:]]*(#|$)/ && ($1=="IP-CIDR" || $1=="IP-CIDR6") { v=$2; gsub(/\r$|^[[:space:]]+|[[:space:]]+$/,"",v); if(v!="") print v }' "$1" > "$raw"
-  python3 "$ROOT/scripts/tools/normalize-ip-rules.py" single text "$raw" "$2"
-  rm -f "$raw"
-}
-
-render_ip_plain_to_surge_list() {
-  local -a args=(render-classical surge "$1" "$2")
-  if [ "$SURGE_IP_APPEND_NO_RESOLVE" != "1" ]; then args+=(--omit-no-resolve); fi
-  python3 "$ROOT/scripts/tools/normalize-ip-rules.py" "${args[@]}"
-}
-
-render_ip_plain_to_canonical_list() {
-  mkdir -p "$(dirname "$2")"
-  awk '!/^[[:space:]]*(#|$)/ { printf "%s,%s\n", ($0 ~ /:/ ? "IP-CIDR6" : "IP-CIDR"), $0 }' "$1" > "$2"
-  if [ ! -s "$2" ]; then echo "canonical IP rule source is empty: $1" >&2; return 1; fi
-}
-
-render_ip_plain_to_quanx_list() {
-  python3 "$ROOT/scripts/tools/normalize-ip-rules.py" render-classical quanx "$1" "$2" --policy-tag "$3"
-}
-
-render_ip_plain_to_egern_yaml() { python3 "$ROOT/scripts/tools/normalize-ip-rules.py" render-egern "$1" "$2"; }
-build_ip_json_from_plain() { python3 "$ROOT/scripts/tools/normalize-ip-rules.py" singbox-json "$1" "$2"; }
-
 compile_ip_binary_dirs() {
   _compile_binary_dir "$1" "$2" "$4" '*.json' '.json' sing-box srs "sing-box IP compile" || return 1
   _compile_binary_dir "$1" "$3" "$4" '*.txt' '.txt' mihomo-ip mrs "mihomo IP compile"
@@ -122,22 +85,6 @@ build_ip_artifacts_from_plain_dir() {
   local tmp_dir="$1" singbox_dir="$2" mihomo_dir="$3" jobs
   ensure_sing_box; ensure_mihomo
   rm -rf "$singbox_dir" "$mihomo_dir"; mkdir -p "$singbox_dir" "$mihomo_dir"
-  jobs="$(detect_compile_jobs)"
-  echo "IP binary compile jobs: $jobs"
-  compile_ip_binary_dirs "$tmp_dir" "$singbox_dir" "$mihomo_dir" "$jobs"
-}
-
-build_ip_artifacts_from_surge_dir() {
-  local surge_dir="$1" tmp_dir="$2" singbox_dir="$3" mihomo_dir="$4" list base plain_txt jobs
-  ensure_sing_box; ensure_mihomo
-  rm -rf "$singbox_dir" "$mihomo_dir" "$tmp_dir"; mkdir -p "$singbox_dir" "$mihomo_dir" "$tmp_dir"
-  for list in "$surge_dir"/*.list; do
-    if [ ! -f "$list" ]; then continue; fi
-    base="$(basename "$list" .list)"; plain_txt="$tmp_dir/$base.txt"
-    normalize_ip_surge_list_to_plain "$list" "$plain_txt"
-    if [ ! -s "$plain_txt" ]; then echo "skipping empty IP list: $base" >&2; continue; fi
-    build_ip_json_from_plain "$plain_txt" "$tmp_dir/$base.json"
-  done
   jobs="$(detect_compile_jobs)"
   echo "IP binary compile jobs: $jobs"
   compile_ip_binary_dirs "$tmp_dir" "$singbox_dir" "$mihomo_dir" "$jobs"

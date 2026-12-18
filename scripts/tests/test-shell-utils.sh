@@ -6,6 +6,8 @@ cd "$ROOT"
 
 # shellcheck source=scripts/lib/common.sh
 source "$ROOT/scripts/lib/common.sh"
+# shellcheck source=scripts/tests/lib/test-helpers.sh
+source "$ROOT/scripts/tests/lib/test-helpers.sh"
 
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT

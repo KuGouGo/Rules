@@ -6,6 +6,8 @@ cd "$ROOT"
 
 # shellcheck source=scripts/lib/rules.sh
 source "$ROOT/scripts/lib/rules.sh"
+# shellcheck source=scripts/tests/lib/test-helpers.sh
+source "$ROOT/scripts/tests/lib/test-helpers.sh"
 
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
@@ -38,18 +40,6 @@ assert_equals() {
     exit 1
   fi
 }
-
-normalize_body="$TMP_DIR/normalize-ip-rule-source.body"
-awk '
-  /^normalize_ip_rule_source\(\) \{/ { capture = 1 }
-  capture { print }
-  capture && $0 == "}" { exit }
-' "$ROOT/scripts/lib/rules.sh" > "$normalize_body"
-if ! grep -Fq 'normalize-ip-rules.py" custom-source' "$normalize_body"; then
-  echo "test failed: custom IP normalization must use the strict shared entrypoint" >&2
-  cat "$normalize_body" >&2
-  exit 1
-fi
 
 cat > "$TMP_DIR/mixed.txt" <<'CIDRS'
 192.168.1.0/24

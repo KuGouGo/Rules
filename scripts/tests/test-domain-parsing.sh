@@ -6,6 +6,8 @@ cd "$ROOT"
 
 # shellcheck source=scripts/lib/rules.sh
 source "$ROOT/scripts/lib/rules.sh"
+# shellcheck source=scripts/tests/lib/test-helpers.sh
+source "$ROOT/scripts/tests/lib/test-helpers.sh"
 
 TMP_DIR="$(mktemp -d)"
 FIXTURE_ROOT="$ROOT/scripts/tests/fixtures/domain"
