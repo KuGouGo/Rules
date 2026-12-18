@@ -170,3 +170,24 @@ jobs:
           ARTIFACT_SOURCE_SHA: ${{ needs.validate.outputs.sha }}
           RULES_ALLOW_REGRESSION: ${{ inputs.allow_regression && '1' || '0' }}
         run: ./scripts/commands/publish-branches.sh
+
+  report:
+    needs: [validate, publish]
+    if: always() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Report scheduled sync status
+        uses: ./.github/actions/report-status
+        with:
+          status: ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && 'failure' || 'success' }}
+          title: 'Scheduled rule sync is failing'
+          token: ${{ github.token }}

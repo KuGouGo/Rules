@@ -2,7 +2,7 @@ name: Update dependencies
 
 on:
   schedule:
-    - cron: '17 4 * * 1'
+    - cron: '17 4 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -26,6 +26,8 @@ jobs:
       - name: Detect and apply updates
         env:
           GITHUB_TOKEN: ${{ secrets.RULES_AUTOMATION_TOKEN || secrets.GITHUB_TOKEN }}
+          # Only a PAT with Workflows write can push .github/workflows changes (e.g. actions/checkout bumps).
+          RULES_ALLOW_WORKFLOW_UPDATES: ${{ secrets.RULES_AUTOMATION_TOKEN != '' && '1' || '0' }}
         run: python3 scripts/tools/update-dependencies.py
       - name: Stop if up to date
         id: changed
@@ -39,7 +41,8 @@ jobs:
       - name: Validate and compile
         if: steps.changed.outputs.changed == 'true'
         run: |
-          REQUIRE_SHELLCHECK=1 make validate
+          python3 -m pip install --disable-pip-version-check -q -r requirements-dev.txt
+          REQUIRE_SHELLCHECK=1 REQUIRE_PYTHON_LINT=1 make validate
           make build-custom-rules
       - name: Create or update pull request
         if: steps.changed.outputs.changed == 'true'
@@ -122,3 +125,24 @@ jobs:
           done
           echo '::error::Sync Rules was dispatched but never left the queue. A GITHUB_TOKEN cannot start another workflow; set RULES_AUTOMATION_TOKEN to a PAT with actions:write.' >&2
           exit 1
+
+  report:
+    needs: update
+    if: always() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Report dependency update status
+        uses: ./.github/actions/report-status
+        with:
+          status: ${{ (needs.update.result == 'failure' || needs.update.result == 'cancelled') && 'failure' || 'success' }}
+          title: 'Scheduled dependency update is failing'
+          token: ${{ github.token }}

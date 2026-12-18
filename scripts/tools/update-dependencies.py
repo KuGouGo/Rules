@@ -29,7 +29,15 @@ COMPILER_ASSETS: dict[str, tuple[tuple[str, str], ...]] = {
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _RELEASE_ASSETS: dict[str, dict[str, str]] = {}
 ACTION_FILES = sorted([*ROOT.glob(".github/workflows/*.yml"), *ROOT.glob(".github/workflows/*.yaml"), *ROOT.glob(".github/actions/**/action.yml"), *ROOT.glob(".github/actions/**/action.yaml")])
-TRACKED_ACTIONS = {"actions/setup-python": 7, "actions/cache": 6, "actions/upload-artifact": 7, "actions/download-artifact": 8}
+# None = follow the newest major release; an int pins updates to that major.
+TRACKED_ACTIONS: dict[str, int | None] = {
+    "actions/checkout": None,
+    "actions/setup-python": None,
+    "actions/cache": None,
+    "actions/upload-artifact": None,
+    "actions/download-artifact": None,
+}
+ALLOW_WORKFLOW_UPDATES_ENV = "RULES_ALLOW_WORKFLOW_UPDATES"
 DEV_REQUIREMENTS = "requirements-dev.txt"
 DEV_TOOLS = ("ruff", "mypy")
 
@@ -56,9 +64,9 @@ def latest_release(repo: str) -> str:
     return payload["tag_name"].removeprefix("v")
 
 
-def latest_tag_in_major(repo: str, major: int) -> tuple[str, str]:
+def latest_tag_in_major(repo: str, major: int | None) -> tuple[str, str]:
     out = subprocess.run(["git", "ls-remote", "--tags", f"https://github.com/{repo}"], capture_output=True, text=True, check=True).stdout
-    rx = re.compile(rf"v{major}\.\d+\.\d+")
+    rx = re.compile(rf"v{major if major is not None else r'[0-9]+'}\.\d+\.\d+")
     tags: dict[str, str] = {}
     for ln in out.splitlines():
         if "\t" not in ln:
@@ -74,7 +82,7 @@ def latest_tag_in_major(repo: str, major: int) -> tuple[str, str]:
             continue
         if peeled or tag not in tags:
             tags[tag] = sha
-    if not tags: raise RuntimeError(f"{repo} has no v{major}.*.* tags")
+    if not tags: raise RuntimeError(f"{repo} has no v{major if major is not None else '*'}.*.* tags")
     return max(tags.items(), key=lambda item: [int(x) for x in item[0][1:].split(".")])
 
 
@@ -133,9 +141,14 @@ def update_actions(resolved: dict[str, tuple[str, str]] | None = None, skip_work
             src = rx.sub(sub, src)
             if hit: notes.append(f"action {repo} -> {tag}")
         if notes: planned.append((path, src, notes))
-    blocked_set = {p for p in ACTION_FILES if ".github/workflows/" in p.as_posix()} if skip_workflow_files is None else set(skip_workflow_files)
+    if skip_workflow_files is not None:
+        blocked_set = set(skip_workflow_files)
+    elif os.environ.get(ALLOW_WORKFLOW_UPDATES_ENV) == "1":
+        blocked_set = set()  # a token with the workflows permission can push .github/workflows changes
+    else:
+        blocked_set = {p for p in ACTION_FILES if ".github/workflows/" in p.as_posix()}
     if blocked := [p for p, _, _ in planned if p in blocked_set]:
-        raise RuntimeError(f"refusing to bump a third-party action inside a workflow file ({', '.join(p.as_posix() for p in blocked)}); pin it from .github/actions so the scheduled update can publish it")
+        raise RuntimeError(f"refusing to bump a third-party action inside a workflow file ({', '.join(p.as_posix() for p in blocked)}); pin it from .github/actions, or set RULES_AUTOMATION_TOKEN to a PAT with Workflows write so the scheduled update can publish it")
     changed = []
     for path, src, notes in planned: path.write_text(src, encoding="utf-8"); changed.extend(notes)
     return changed

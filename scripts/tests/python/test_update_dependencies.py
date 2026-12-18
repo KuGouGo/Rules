@@ -127,6 +127,29 @@ class UpdateDependenciesTests(unittest.TestCase):
             self.assertEqual(original_workflow, workflow.read_text(encoding="utf-8"))
             self.assertEqual(original_action, action.read_text(encoding="utf-8"))
 
+    def test_workflow_pin_allowed_with_workflow_token(self):
+        with tempfile.TemporaryDirectory() as temp:
+            workflow = Path(temp) / ".github/workflows/build.yml"
+            workflow.parent.mkdir(parents=True)
+            workflow.write_text("uses: actions/checkout@" + "a" * 40 + " # v7.0.0\n", encoding="utf-8")
+            with mock.patch.object(updater, "ACTION_FILES", [workflow]), \
+                mock.patch.dict(updater.os.environ, {updater.ALLOW_WORKFLOW_UPDATES_ENV: "1"}):
+                changed = updater.update_actions(resolved={"actions/checkout": ("v8.0.0", "c" * 40)})
+            self.assertEqual(changed, ["action actions/checkout -> v8.0.0"])
+            self.assertIn(f"actions/checkout@{'c' * 40} # v8.0.0", workflow.read_text(encoding="utf-8"))
+
+    def test_latest_tag_follows_new_major_when_unpinned(self):
+        ls_remote = "\n".join([
+            f"{'1' * 40}\trefs/tags/v7.2.0",
+            f"{'2' * 40}\trefs/tags/v8.0.1",
+            f"{'3' * 40}\trefs/tags/v8.0.1^{{}}",
+            f"{'4' * 40}\trefs/tags/v10.0.0-beta",
+        ])
+        fake = mock.Mock(stdout=ls_remote)
+        with mock.patch.object(updater.subprocess, "run", return_value=fake):
+            self.assertEqual(updater.latest_tag_in_major("actions/x", None), ("v8.0.1", "3" * 40))
+            self.assertEqual(updater.latest_tag_in_major("actions/x", 7), ("v7.2.0", "1" * 40))
+
     def _sample_common_with_digests(self) -> str:
         return (
             'SING_BOX_VERSION="1.14.9"\n'

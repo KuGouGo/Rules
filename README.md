@@ -208,7 +208,8 @@ make clean                     # 清理生成产物与临时目录
 ### 自动化
 
 - **每日构建**：定时任务先以纯文本模式同步上游并计算输入指纹（构建代码树 + 规范化规则数据）。若与各发布分支提交信息中记录的 `[inputs …]` 一致，则跳过完整验证、编译与发布；手动触发和 push 始终完整构建。
-- **依赖更新**：每周检查 sing-box / mihomo 编译器、GitHub Actions 与 ruff / mypy 的新版本，生成 PR 并触发完整验证，通过后自动合并。
+- **依赖更新**：每日检查 sing-box / mihomo 编译器、GitHub Actions（自动跟随新大版本；配置 PAT 后连 `actions/checkout` 一并升级）与 ruff / mypy 的新版本，生成 PR 并触发完整验证，通过后自动合并。
+- **失败告警**：定时同步或依赖更新失败时自动创建 `automation-failure` Issue，后续运行成功后自动关闭。
 
 ## 许可与来源
 
