@@ -57,7 +57,8 @@ grep -Fq 'is covered by DOMAIN-SUFFIX,example.com' "$TMP_DIR/error"
 make_case intentional-overlap
 printf '%s\n' 'DOMAIN-SUFFIX,example.com' > "$TMP_DIR/intentional-overlap/domain/general.list"
 printf '%s\n' 'DOMAIN,api.example.com' > "$TMP_DIR/intentional-overlap/domain/specific.list"
-run_lint "$TMP_DIR/intentional-overlap" >/dev/null
+run_lint "$TMP_DIR/intentional-overlap" >/dev/null 2>"$TMP_DIR/overlap.stderr"
+grep -Fq '::warning::cross-file overlap:' "$TMP_DIR/overlap.stderr"
 
 run_lint "$ROOT/rules" >/dev/null
 
