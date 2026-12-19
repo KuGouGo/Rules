@@ -14,7 +14,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
-      contents: read
+      contents: write
+      pull-requests: write
+      actions: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,7 +68,7 @@ jobs:
             if git diff-tree --no-commit-id --name-only -r HEAD | grep -q '^\.github/workflows/'; then
               echo "::error::Push rejected while the commit changes a workflow file. Set RULES_AUTOMATION_TOKEN to a repo-scoped fine-grained PAT with Contents, Pull requests, Actions, and Workflows set to Read and write. The default GITHUB_TOKEN cannot push .github/workflows changes." >&2
             else
-              echo "::error::Push rejected. Check that the checkout token can write refs/heads/automation/dependency-updates." >&2
+              echo "::error::Push rejected. Check that the push token can write refs/heads/automation/dependency-updates." >&2
             fi
             exit 1
           fi
@@ -128,7 +130,7 @@ jobs:
 
   report:
     needs: update
-    if: always() && github.event_name == 'schedule'
+    if: always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && needs.update.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
