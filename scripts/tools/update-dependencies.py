@@ -148,7 +148,7 @@ def update_actions(resolved: dict[str, tuple[str, str]] | None = None, skip_work
     else:
         blocked_set = {p for p in ACTION_FILES if ".github/workflows/" in p.as_posix()}
     if blocked := [p for p, _, _ in planned if p in blocked_set]:
-        raise RuntimeError(f"refusing to bump a third-party action inside a workflow file ({', '.join(p.as_posix() for p in blocked)}); pin it from .github/actions, or set RULES_AUTOMATION_TOKEN to a PAT with Workflows write so the scheduled update can publish it")
+        raise RuntimeError(f"refusing to bump a third-party action inside a workflow file ({', '.join(p.as_posix() for p in blocked)}); pin it from .github/actions, or set RULES to a PAT with Workflows write so the scheduled update can publish it")
     changed = []
     for path, src, notes in planned: path.write_text(src, encoding="utf-8"); changed.extend(notes)
     return changed

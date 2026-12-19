@@ -27,9 +27,9 @@ jobs:
         uses: ./.github/actions/setup-python
       - name: Detect and apply updates
         env:
-          GITHUB_TOKEN: ${{ secrets.RULES_AUTOMATION_TOKEN || secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.RULES || secrets.GITHUB_TOKEN }}
           # Only a PAT with Workflows write can push .github/workflows changes (e.g. actions/checkout bumps).
-          RULES_ALLOW_WORKFLOW_UPDATES: ${{ secrets.RULES_AUTOMATION_TOKEN != '' && '1' || '0' }}
+          RULES_ALLOW_WORKFLOW_UPDATES: ${{ secrets.RULES != '' && '1' || '0' }}
         run: python3 scripts/tools/update-dependencies.py
       - name: Stop if up to date
         id: changed
@@ -49,7 +49,7 @@ jobs:
       - name: Create or update pull request
         if: steps.changed.outputs.changed == 'true'
         env:
-          GH_TOKEN: ${{ secrets.RULES_AUTOMATION_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.RULES || secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           git config user.name 'github-actions[bot]'
@@ -66,7 +66,7 @@ jobs:
           # changes .github/workflows, because that push requires the workflows scope.
           if ! git push --force-with-lease origin automation/dependency-updates; then
             if git diff-tree --no-commit-id --name-only -r HEAD | grep -q '^\.github/workflows/'; then
-              echo "::error::Push rejected while the commit changes a workflow file. Set RULES_AUTOMATION_TOKEN to a repo-scoped fine-grained PAT with Contents, Pull requests, Actions, and Workflows set to Read and write. The default GITHUB_TOKEN cannot push .github/workflows changes." >&2
+              echo "::error::Push rejected while the commit changes a workflow file. Set RULES to a repo-scoped fine-grained PAT with Contents, Pull requests, Actions, and Workflows set to Read and write. The default GITHUB_TOKEN cannot push .github/workflows changes." >&2
             else
               echo "::error::Push rejected. Check that the push token can write refs/heads/automation/dependency-updates." >&2
             fi
@@ -81,7 +81,7 @@ jobs:
             --body 'Automated dependency update. Validation is dispatched explicitly.'; then
             existing="$(gh pr view automation/dependency-updates --json url --jq .url 2>/dev/null || true)"
             if [ -z "$existing" ]; then
-              echo "::error::Could not create the dependency pull request. Enable Settings → Actions → General → Allow GitHub Actions to create and approve pull requests, or set RULES_AUTOMATION_TOKEN to a PAT with contents, pull-requests and actions write." >&2
+              echo "::error::Could not create the dependency pull request. Enable Settings → Actions → General → Allow GitHub Actions to create and approve pull requests, or set RULES to a PAT with contents, pull-requests and actions write." >&2
               exit 1
             fi
             echo "pull request already exists: $existing"
@@ -91,7 +91,7 @@ jobs:
           # GITHUB_TOKEN-triggered workflow_dispatch runs do not start other workflows.
           if ! gh workflow run 'Sync Rules' --ref automation/dependency-updates \
             -f ref=automation/dependency-updates -f publish=false; then
-            echo "::error::Could not dispatch Sync Rules. The job token needs actions:write; the default GITHUB_TOKEN also cannot trigger another workflow, so RULES_AUTOMATION_TOKEN must be a PAT." >&2
+            echo "::error::Could not dispatch Sync Rules. The job token needs actions:write; the default GITHUB_TOKEN also cannot trigger another workflow, so RULES must be a PAT." >&2
             exit 1
           fi
           echo "VALIDATION_SHA=$SHA" >> "$GITHUB_ENV"
@@ -99,8 +99,8 @@ jobs:
       - name: Wait for validation and merge
         if: steps.changed.outputs.changed == 'true'
         env:
-          GH_TOKEN: ${{ secrets.RULES_AUTOMATION_TOKEN || secrets.GITHUB_TOKEN }}
-          HAS_PAT: ${{ secrets.RULES_AUTOMATION_TOKEN != '' }}
+          GH_TOKEN: ${{ secrets.RULES || secrets.GITHUB_TOKEN }}
+          HAS_PAT: ${{ secrets.RULES != '' }}
         run: |
           set -euo pipefail
           for attempt in $(seq 1 60); do
@@ -125,7 +125,7 @@ jobs:
             echo "waiting for validation run (attempt $attempt/60)"
             sleep 10
           done
-          echo '::error::Sync Rules was dispatched but never left the queue. A GITHUB_TOKEN cannot start another workflow; set RULES_AUTOMATION_TOKEN to a PAT with actions:write.' >&2
+          echo '::error::Sync Rules was dispatched but never left the queue. A GITHUB_TOKEN cannot start another workflow; set RULES to a PAT with actions:write.' >&2
           exit 1
 
   report:
