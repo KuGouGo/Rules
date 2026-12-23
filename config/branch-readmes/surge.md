@@ -5,7 +5,7 @@
 ## 规则说明
 
 - **文件格式**：`domain/` 与 `ip/` 均为 `.list` 规则集，可直接通过 `RULE-SET` 订阅。
-- **IP 规则**：已默认附加 `no-resolve`，不会触发多余的本地 DNS 解析。
+- **IP 规则**：默认不附加 `no-resolve`，便于放在域名规则之后按 IP 兜底分流；如某条规则需跳过本地 DNS 解析（例如前置 `ip/private`），可在 `RULE-SET` 末尾自行附加 `,no-resolve`，或直接使用 Surge 内置 `RULE-SET,LAN,DIRECT`。
 - **分类说明与顺序**：各规则的适用范围及推荐分流顺序见 [主 README 规则说明](https://github.com/KuGouGo/Rules/blob/main/README.md#规则说明)。
 
 ## 配置示例
