@@ -230,7 +230,7 @@ def load_surge_cidrs(path: Path) -> list[ipaddress.IPv4Network | ipaddress.IPv6N
             continue
         parts = line.split(",")
         assert parts[0] in {"IP-CIDR", "IP-CIDR6"}, line
-        assert parts[-1] == "no-resolve", line
+        assert len(parts) == 2, line
         nets.append(ipaddress.ip_network(parts[1], strict=True))
     return nets
 

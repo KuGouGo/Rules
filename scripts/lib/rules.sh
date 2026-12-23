@@ -4,7 +4,7 @@
 # shellcheck source=scripts/lib/common.sh
 source "$ROOT/scripts/lib/common.sh"
 
-: "${SURGE_IP_APPEND_NO_RESOLVE:=1}"
+: "${SURGE_IP_APPEND_NO_RESOLVE:=0}"
 : "${RULES_COMPILE_JOBS:=}"
 SINGBOX_RULE_SET_SOURCE_VERSION_CACHE="${SINGBOX_RULE_SET_SOURCE_VERSION_CACHE:-}"
 
