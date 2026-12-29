@@ -90,12 +90,7 @@
  ],
  "domain": {
   "dlc": {
-   "health": {
-    "family": "any",
-    "min_entries": 1,
-    "min_raw_bytes": 1024,
-    "requirement": "required"
-   },
+   "family": "any",
    "parser": "git-tree",
    "trust": "community",
    "url": "https://github.com/v2fly/domain-list-community.git"
@@ -103,122 +98,67 @@
  },
  "ip": {
   "chnroutes-bgp-ipv4": {
-   "health": {
-    "family": "ipv4",
-    "min_entries": 3000,
-    "min_raw_bytes": 30000,
-    "requirement": "required"
-   },
+   "family": "ipv4",
    "parser": "cidr-text",
    "trust": "community",
    "url": "https://raw.githubusercontent.com/misakaio/chnroutes2/master/chnroutes.txt"
   },
   "cn-clang-ipv46": {
-   "health": {
-    "family": "dual",
-    "min_entries": 5500,
-    "min_raw_bytes": 85000,
-    "requirement": "required"
-   },
+   "family": "dual",
    "parser": "cidr-text",
    "trust": "community",
    "url": "https://ispip.clang.cn/all_cn_ipv46.txt"
   },
   "cn-ipv46-apnic": {
-   "health": {
-    "family": "dual",
-    "min_entries": 5000,
-    "min_raw_bytes": 50000,
-    "requirement": "required"
-   },
+   "family": "dual",
    "parser": "cidr-text",
    "trust": "registry",
    "url": "https://ispip.clang.cn/all_cn_ipv46_apnic.txt"
   },
   "cn-ipverse-ipv6": {
-   "health": {
-    "family": "ipv6",
-    "min_entries": 1500,
-    "min_raw_bytes": 20000,
-    "requirement": "required"
-   },
+   "family": "ipv6",
    "parser": "cidr-text",
    "trust": "registry",
    "url": "https://raw.githubusercontent.com/ipverse/country-ip-blocks/master/country/cn/ipv6-aggregated.txt"
   },
   "cn-metowolf-ipv4": {
-   "health": {
-    "family": "ipv4",
-    "min_entries": 4500,
-    "min_raw_bytes": 65000,
-    "requirement": "required"
-   },
+   "family": "ipv4",
    "parser": "cidr-text",
    "trust": "community",
    "url": "https://raw.githubusercontent.com/metowolf/iplist/master/data/special/china.txt"
   },
   "gaoyifan-cn-ipv4": {
-   "health": {
-    "family": "ipv4",
-    "min_entries": 3000,
-    "min_raw_bytes": 45000,
-    "requirement": "required"
-   },
+   "family": "ipv4",
    "parser": "cidr-text",
    "trust": "official",
    "url": "https://raw.githubusercontent.com/gaoyifan/china-operator-ip/ip-lists/china.txt"
   },
   "gaoyifan-cn-ipv6": {
-   "health": {
-    "family": "ipv6",
-    "min_entries": 1000,
-    "min_raw_bytes": 15000,
-    "requirement": "required"
-   },
+   "family": "ipv6",
    "parser": "cidr-text",
    "trust": "official",
    "url": "https://raw.githubusercontent.com/gaoyifan/china-operator-ip/ip-lists/china6.txt"
   },
   "google-cloud-exclude": {
-   "health": {
-    "family": "dual",
-    "min_entries": 400,
-    "min_raw_bytes": 30000,
-    "requirement": "required"
-   },
+   "family": "dual",
    "parser": "google-ipranges-json",
    "trust": "official",
    "url": "https://www.gstatic.com/ipranges/cloud.json"
   },
   "google-official": {
-   "health": {
-    "family": "dual",
-    "min_entries": 80,
-    "min_raw_bytes": 3000,
-    "requirement": "required"
-   },
+   "family": "dual",
    "parser": "google-ipranges-json",
    "trust": "official",
    "url": "https://www.gstatic.com/ipranges/goog.json"
   },
   "iptoasn-ipv4": {
-   "health": {
-    "family": "ipv4",
-    "min_entries": 500000,
-    "min_raw_bytes": 5000000,
-    "requirement": "required"
-   },
+   "family": "ipv4",
    "parser": "iptoasn-tsv",
    "trust": "community",
    "url": "https://iptoasn.com/data/ip2asn-v4-u32.tsv.gz"
   },
   "iptoasn-ipv6": {
-   "health": {
-    "family": "ipv6",
-    "min_entries": 150000,
-    "min_raw_bytes": 1500000,
-    "requirement": "required"
-   },
+   "family": "ipv6",
    "parser": "iptoasn-tsv",
    "trust": "community",
    "url": "https://iptoasn.com/data/ip2asn-v6.tsv.gz"

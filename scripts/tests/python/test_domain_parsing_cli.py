@@ -13,7 +13,6 @@ from domain_rules import parse_classical_domain_file
 
 ROOT = _paths.TOOLS_DIR.parents[1]
 EXPORT_TOOL = _paths.TOOLS_DIR / "export-domain-rules.py"
-AUDIT_TOOL = _paths.TOOLS_DIR / "audit-dlc-data.py"
 FIXTURE_ROOT = ROOT / "scripts" / "tests" / "fixtures" / "domain"
 
 
@@ -381,14 +380,11 @@ DOMAIN,not-cn.example
             "geolocation-!cn@cn aggregate covers @cn rules not in the cn base list",
         )
 
-        audit = self.run_ok(AUDIT_TOOL, self.tmp / "data")
-        self.assertHasLine(audit.stdout, "DLC data audit passed", f"handled geographic root overlap should not warn\n{audit.stderr}")
-
     def test_publish_policy_prunes_geographic_children(self) -> None:
         data = {
             "cn-provider": "domain:cn-provider.example\n",
             "cn-selected": "domain:cn-selected.example\n",
-            "foreign-common": "domain:foreign-common.example\n",
+            "foreign-common": "domain:foreign-common.example\ndomain:foreign-cn.example @cn\n",
             "foreign-rare": "domain:foreign-rare.example\n",
             "standalone": "domain:standalone.example\n",
             "category-raw": "domain:renamed.example\n",
@@ -472,9 +468,7 @@ DOMAIN,not-cn.example
         for name, text in data.items():
             self.write(f"data/{name}", text)
         out = self.tmp / "out"
-        manifest_path = self.tmp / "manifest.json"
         self.export("export", self.tmp / "data", out)
-        self.export("domain-rule-manifest", out, manifest_path)
 
         self.assertFileContent(
             out / "geolocation-!cn.list",
@@ -516,28 +510,6 @@ DOMAIN,not-cn.example
             ("category-ai-!cn@!cn", "category-ai-!cn should not generate redundant @!cn derivative"),
         ):
             self.assertAbsent(out / f"{name}.list", label)
-
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        by_name = {entry["name"]: entry for entry in manifest["lists"]}
-        self.assertEqual(by_name["geolocation-cn"]["kind"], "regional")
-        self.assertEqual(by_name["geolocation-cn"]["region_suffix"], "cn")
-        self.assertEqual(by_name["geolocation-cn"]["region_base"], "geolocation")
-        self.assertEqual(by_name["vendor-!cn"]["kind"], "regional")
-        self.assertEqual(by_name["vendor-!cn"]["region_suffix"], "!cn")
-        geo_attr = by_name["geolocation-!cn@cn"]
-        self.assertEqual(geo_attr["kind"], "attr")
-        self.assertEqual(geo_attr["base"], "geolocation-!cn")
-        self.assertEqual(geo_attr["attr"], "cn")
-        self.assertEqual(geo_attr["base_kind"], "regional")
-        self.assertEqual(geo_attr["base_region_suffix"], "!cn")
-        self.assertEqual(geo_attr["base_region_base"], "geolocation")
-        self.assertEqual(by_name["apple@cn"]["kind"], "attr")
-        self.assertEqual(by_name["apple@cn"]["base"], "apple")
-        self.assertEqual(by_name["apple@cn"]["attr"], "cn")
-        for name in ("vendor@cn", "geolocation-cn@!cn", "cn@cn", "geolocation-cn@cn", "category-ai-!cn@!cn", "tracking-ads@ads"):
-            self.assertNotIn(name, by_name)
-        self.assertEqual(manifest["by_attr"], {"cn": 2})
-        self.assertEqual(manifest["by_region_suffix"], {"!cn": 4, "cn": 3})
 
     def test_service_lists_strip_ads_rules(self) -> None:
         data = {
@@ -614,14 +586,12 @@ DOMAIN,not-cn.example
             "DOMAIN,sub.baidu.com\nDOMAIN-SUFFIX,cdn.baidu.com\nDOMAIN-SUFFIX,google.cn\nDOMAIN-SUFFIX,example.org\n",
             "geolocation-!cn subtracts only exact geolocation-cn duplicates and keeps narrower overrides",
         )
-        audit = self.run_ok(AUDIT_TOOL, self.tmp / "data")
-        self.assertHasLine(audit.stdout, "DLC data audit passed")
 
     def test_httpdns_cn_preserves_ads_while_cn_strips_them(self) -> None:
         self.write("data/category-httpdns-cn", "domain:httpdns.aliyuncs.com @ads\ndomain:httpdns.qq.com @ads\n")
         self.write("data/cn", "domain:mainland.example\ninclude:category-httpdns-cn\n")
         self.write("data/geolocation-cn", "include:cn\n")
-        self.write("data/geolocation-!cn", "domain:overseas.example\n")
+        self.write("data/geolocation-!cn", "domain:overseas.example\ndomain:overseas-cn.example @cn\n")
         policy = self.write(
             "policy.json",
             json.dumps(

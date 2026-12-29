@@ -68,15 +68,11 @@ for banned in ("cn-geoip", "geoip-asn-ipv4", "geoip-asn-ipv6"):
 for sec in ("domain", "ip"):
     assert isinstance(config.get(sec), dict) and config[sec], f"empty {sec} section"
     for name, src in config[sec].items():
-        assert "kind" not in src, f"{sec}.{name} must not declare deprecated kind field"
+        assert set(src) == {"family", "parser", "trust", "url"}, f"{sec}.{name} keys"
         parsed = urlparse(src["url"])
         assert parsed.scheme == "https" and parsed.netloc, f"{sec}.{name} url must be https"
         assert src["trust"] in {"community", "official", "registry"}, f"{sec}.{name} invalid trust"
-        health = src["health"]
-        assert health["requirement"] == "required", f"{sec}.{name} requirement must be required"
-        assert isinstance(health["min_entries"], int) and health["min_entries"] > 0
-        assert isinstance(health["min_raw_bytes"], int) and health["min_raw_bytes"] > 0
-        assert health["family"] in {"any", "ipv4", "ipv6", "dual"}
+        assert src["family"] in {"any", "ipv4", "ipv6", "dual"}, f"{sec}.{name} invalid family"
 
 asn_groups = config["asn_groups"]
 assert isinstance(asn_groups, dict) and asn_groups
@@ -123,21 +119,21 @@ assert_lint_fails_with \
   "upstreams.ip.gaoyifan-cn-ipv4.url: URL must be absolute https" \
   --upstreams "$TMP_DIR/upstreams.invalid-url.json"
 
-cp config/upstreams.json "$TMP_DIR/upstreams.optional.json"
-python3 - <<'PY' "$TMP_DIR/upstreams.optional.json"
+cp config/upstreams.json "$TMP_DIR/upstreams.bad-family.json"
+python3 - <<'PY' "$TMP_DIR/upstreams.bad-family.json"
 import json
 import sys
 from pathlib import Path
 
 path = Path(sys.argv[1])
 data = json.loads(path.read_text(encoding="utf-8"))
-data["ip"]["gaoyifan-cn-ipv4"]["health"]["requirement"] = "optional"
+data["ip"]["gaoyifan-cn-ipv4"]["family"] = "unknown"
 path.write_text(json.dumps(data), encoding="utf-8")
 PY
 assert_lint_fails_with \
-  "optional-requirement" \
-  "upstreams.ip.gaoyifan-cn-ipv4.health.requirement: must be required" \
-  --upstreams "$TMP_DIR/upstreams.optional.json"
+  "bad-family" \
+  "upstreams.ip.gaoyifan-cn-ipv4.family: unsupported family 'unknown'" \
+  --upstreams "$TMP_DIR/upstreams.bad-family.json"
 
 cp config/upstreams.json "$TMP_DIR/upstreams.unused.json"
 python3 - <<'PY' "$TMP_DIR/upstreams.unused.json"
