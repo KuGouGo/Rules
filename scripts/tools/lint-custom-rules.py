@@ -141,7 +141,6 @@ def main() -> int:
     p.add_argument("--ip-dir", default=str(ROOT / "rules" / "ip"))
     p.add_argument("--read-custom-lists", default="")
     p.add_argument("--write-custom-lists", default="")
-    p.add_argument("--manifest-names", default="")
     p.add_argument("items", nargs="*")
     args = p.parse_args()
     if args.read_custom_lists:
@@ -165,19 +164,6 @@ def main() -> int:
             return 0
         except OSError as exc:
             print(f"failed to write custom lists {path}: {exc}", file=sys.stderr)
-            return 1
-    if args.manifest_names:
-        path = Path(args.manifest_names)
-        if not path.is_file():
-            return 0
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            for entry in data.get("lists", []):
-                if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"]:
-                    print(entry["name"])
-            return 0
-        except (OSError, AttributeError, json.JSONDecodeError) as exc:
-            print(f"failed to read domain manifest {path}: {exc}", file=sys.stderr)
             return 1
     rep = Reporter()
     domain_rules = load_rules(Path(args.domain_dir), "domain", rep)

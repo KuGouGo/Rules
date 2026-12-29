@@ -115,15 +115,10 @@ policy = {
 
 def make_ip_src(filename: str, trust: str, family: str, parser: str = "cidr-text") -> dict:
     return {
+        "family": family,
         "parser": parser,
         "trust": trust,
         "url": (ip_dir / filename).as_uri(),
-        "health": {
-            "family": family,
-            "min_entries": 1,
-            "min_raw_bytes": 5,
-            "requirement": "required",
-        },
     }
 
 (ip_dir / "google-official.json").write_text(
@@ -157,15 +152,10 @@ def make_ip_src(filename: str, trust: str, family: str, parser: str = "cidr-text
 upstreams = {
     "domain": {
         "dlc": {
+            "family": "any",
             "parser": "git-tree",
             "trust": "community",
             "url": dlc_repo.as_uri(),
-            "health": {
-                "family": "any",
-                "min_entries": 1,
-                "min_raw_bytes": 10,
-                "requirement": "required",
-            },
         }
     },
     "ip": {
@@ -197,7 +187,6 @@ PY
 
 RULES_ALLOW_FILE_URLS=1 \
 RULES_SYNC_TEXT_ONLY=1 \
-DLC_MIN_AGGREGATE_CN_RULES=1 \
 UPSTREAMS_CONFIG_FILE="$FIXTURE_DIR/upstreams.json" \
 DOMAIN_PUBLISH_POLICY="$FIXTURE_DIR/domain-publish-policy.json" \
 RULES_ARTIFACT_ROOT="$TMP_DIR/out" \

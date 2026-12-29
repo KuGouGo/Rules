@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 import _paths
+from artifact_stats import MRS_MAGIC, check_mrs_magic, count_entries
 from common_utils import (
     SINGBOX_RULE_SET_VERSION,
     atomic_write_text,
@@ -21,6 +22,25 @@ LINT_CONFIG = _paths.TOOLS_DIR / "lint-config.py"
 
 
 class MiscToolsTest(unittest.TestCase):
+    def test_artifact_stats_counts_and_mrs_magic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lst = root / "sample.list"
+            lst.write_text("# comment\n\nIP-CIDR,1.1.1.0/24\nIP-CIDR6,2606::/32\n", encoding="utf-8")
+            self.assertEqual(count_entries(lst), 2)
+
+            yml = root / "sample.yaml"
+            yml.write_text("no_resolve: true\nip_cidr_set:\n  - '1.1.1.0/24'\n  - '8.8.8.0/24'\n", encoding="utf-8")
+            self.assertEqual(count_entries(yml), 2)
+
+            mrs_ok = root / "ok.mrs"
+            mrs_ok.write_bytes(MRS_MAGIC + b"\x00\x01")
+            mrs_bad = root / "bad.mrs"
+            mrs_bad.write_bytes(b"NOTMRS")
+            self.assertIsNone(count_entries(mrs_ok))
+            self.assertEqual(check_mrs_magic([mrs_ok]), [])
+            self.assertEqual(len(check_mrs_magic([mrs_bad])), 1)
+
     def test_atomic_write_text_creates_and_overwrites_cleanly(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "nested" / "file.txt"

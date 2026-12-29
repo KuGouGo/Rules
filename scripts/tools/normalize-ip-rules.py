@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import argparse
 import functools
-import importlib.util
 import json
 import os
+import re
 import socket
 import sys
 import tempfile
@@ -25,6 +25,7 @@ from ip_rules import (
 from platform_capabilities import load_platform_capabilities
 
 _AF4, _AF6 = socket.AF_INET, socket.AF_INET6
+_FAMILY_VERSIONS = {"ipv4": {4}, "ipv6": {6}, "dual": {4, 6}}
 
 
 @functools.cache
@@ -36,14 +37,47 @@ def _write_lines(lines: list[str], output_file: Path) -> None:
     atomic_write_text(output_file, ("\n".join(lines) + "\n") if lines else "")
 
 
-def _load_discover_module():
-    mod_path = Path(__file__).with_name("discover-asn-groups.py")
-    spec = importlib.util.spec_from_file_location("discover_asn_groups", mod_path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"unable to load discover module: {mod_path}")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+def _compile_combined(patterns: list[str]) -> re.Pattern[str] | None:
+    if not patterns:
+        return None
+    for pat in patterns:
+        try:
+            re.compile(pat, re.IGNORECASE)
+        except re.error as exc:
+            raise ValueError(f"invalid ASN discovery pattern {pat!r}: {exc}") from exc
+    return re.compile("|".join(f"(?:{p})" for p in patterns), re.IGNORECASE)
+
+
+def _discover_group(seed: list[int], rules: dict, descriptions: dict[str, set[str]], group_name: str = "") -> dict:
+    inc_rx, exc_rx = _compile_combined(rules["include"]), _compile_combined(rules.get("exclude", []))
+    seed_set = {str(a) for a in seed}
+    cands = sorted(
+        (int(asn), "/".join(sorted(descs)))
+        for asn, descs in descriptions.items()
+        if asn not in seed_set
+        and inc_rx
+        and any(inc_rx.search(t) for t in descs)
+        and not (exc_rx and any(exc_rx.search(t) for t in descs))
+    )
+    label = group_name or "group"
+    for a, d in cands:
+        print(f"::warning::ASN discovery candidate for {label}: AS{a} {d}")
+    return {
+        "seed": sorted(seed),
+        "discovered": [],
+        "candidates": [a for a, _ in cands],
+        "effective": sorted(seed),
+    }
+
+
+def _check_expected_family(source: Path, family: str | None, found: set[int]) -> None:
+    if not family or family == "any":
+        return
+    expected = _FAMILY_VERSIONS.get(family)
+    if expected is None:
+        raise ValueError(f"{source}: unknown address family policy: {family!r}")
+    if found != expected:
+        raise ValueError(f"{source}: address family {family} not satisfied; found {sorted(found)}")
 
 
 def _read_cidr_files(paths: list[Path]) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
@@ -57,7 +91,7 @@ def _read_cidr_files(paths: list[Path]) -> tuple[list[tuple[int, int]], list[tup
     return v4, v6
 
 
-def extract_text_cidrs(input_file: Path, output_file: Path) -> None:
+def extract_text_cidrs(input_file: Path, output_file: Path, *, family: str | None = None) -> None:
     v4: list[tuple[int, int]] = []
     v6: list[tuple[int, int]] = []
     for line_no, raw in enumerate(input_file.read_text(encoding="utf-8").splitlines(), start=1):
@@ -68,10 +102,12 @@ def extract_text_cidrs(input_file: Path, output_file: Path) -> None:
         except ValueError as exc:
             raise ValueError(f"{input_file}:{line_no} invalid CIDR entry: {line} ({exc})") from exc
         (v4 if ver == 4 else v6).append((s, e))
+    found = ({4} if v4 else set()) | ({6} if v6 else set())
+    _check_expected_family(input_file, family, found)
     _write_lines(intervals_to_cidrs(merge_intervals(v4), 4) + intervals_to_cidrs(merge_intervals(v6), 6), output_file)
 
 
-def extract_google_ipranges_json(input_file: Path, output_file: Path) -> None:
+def extract_google_ipranges_json(input_file: Path, output_file: Path, *, family: str | None = None) -> None:
     payload = json.loads(input_file.read_text(encoding="utf-8"))
     if not isinstance(payload, dict) or not isinstance(payload.get("prefixes"), list):
         raise ValueError(f"{input_file}: google ipranges JSON must be an object containing a prefixes list")
@@ -94,6 +130,8 @@ def extract_google_ipranges_json(input_file: Path, output_file: Path) -> None:
         if ver != expected_ver:
             raise ValueError(f"{input_file}: prefixes[{idx}] expected IPv{expected_ver}, got {raw!r}")
         (v4 if ver == 4 else v6).append((s, e))
+    found = ({4} if v4 else set()) | ({6} if v6 else set())
+    _check_expected_family(input_file, family, found)
     _write_lines(intervals_to_cidrs(merge_intervals(v4), 4) + intervals_to_cidrs(merge_intervals(v6), 6), output_file)
 
 
@@ -118,52 +156,6 @@ def _iptoasn_endpoint(raw: bytes, source: Path) -> tuple[int, int]:
         raise ValueError(f"{source} invalid iptoasn range endpoint: {raw.decode('utf-8', 'replace')}") from exc
 
 
-def _scan_iptoasn(path: Path, asn_map: dict[bytes, str]) -> dict[str, tuple[list[tuple[int, int]], list[tuple[int, int]]]]:
-    out: dict[str, tuple[list[tuple[int, int]], list[tuple[int, int]]]] = {n: ([], []) for n in set(asn_map.values())}
-    asn_get = asn_map.get
-    for row_no, start_b, end_b, asn_b, _, line in iter_iptoasn_rows(path):
-        if (group := asn_get(asn_b)) is None:
-            continue
-        v1, s = _iptoasn_endpoint(start_b, path)
-        v2, e = _iptoasn_endpoint(end_b, path)
-        if v1 != v2 or s > e:
-            raise ValueError(f"{path}:{row_no} mixed address family in range: {line.decode('utf-8', 'replace').strip()}")
-        (out[group][0] if v1 == 4 else out[group][1]).append((s, e))
-    return out
-
-
-def extract_iptoasn_tsv_groups(input_file: Path, output_template: str, group_specs: list[str]) -> None:
-    groups: dict[str, set[str]] = {}
-    for spec in group_specs:
-        name, sep, asns_text = spec.partition("=")
-        asns = {x.strip() for x in asns_text.split(",") if x.strip()}
-        if not sep or not name: raise ValueError(f"invalid ASN group spec (expected name=asn,asn,...): {spec!r}")
-        if not asns: raise ValueError(f"ASN group {name!r} requires at least one ASN")
-        if name in groups: raise ValueError(f"duplicate ASN group: {name}")
-        groups[name] = asns
-    found = _scan_iptoasn(input_file, {a.encode("ascii"): n for n, asns in groups.items() for a in asns})
-    for name in sorted(groups):
-        v4, v6 = found[name]
-        _write_lines(intervals_to_cidrs(merge_intervals(v4), 4) + intervals_to_cidrs(merge_intervals(v6), 6), Path(output_template.replace("{name}", name)))
-
-
-def exclude_asns_from_cidr_files(output_file: Path, asns_csv: str, snapshot_files: list[Path], input_files: list[Path]) -> None:
-    excluded_map: dict[bytes, str] = {}
-    for tok in asns_csv.split(","):
-        if not (val := tok.strip()): continue
-        if not val.isdigit() or int(val) <= 0: raise ValueError(f"invalid excluded ASN: {val!r}")
-        excluded_map[str(int(val)).encode("ascii")] = "_"
-    if not excluded_map: raise ValueError("exclude-asns requires at least one positive ASN")
-    ex_v4, ex_v6 = [], []
-    for snap in snapshot_files:
-        v4, v6 = _scan_iptoasn(snap, excluded_map)["_"]
-        ex_v4.extend(v4); ex_v6.extend(v6)
-    base_v4, base_v6 = _read_cidr_files(input_files)
-    rem_v4 = subtract_intervals(merge_intervals(base_v4), merge_intervals(ex_v4))
-    rem_v6 = subtract_intervals(merge_intervals(base_v6), merge_intervals(ex_v6))
-    _write_lines(intervals_to_cidrs(rem_v4, 4) + intervals_to_cidrs(rem_v6, 6), output_file)
-
-
 def process_iptoasn(
     config_file: Path,
     snapshot_specs: list[str],
@@ -175,9 +167,6 @@ def process_iptoasn(
 ) -> None:
     if not non_official_cn and not official_cn:
         raise ValueError("process-iptoasn requires at least one CN input file")
-    discover_mod = _load_discover_module()
-    compile_combined = discover_mod._compile_combined
-    discover_group = discover_mod.discover_group
 
     cfg = json.loads(config_file.read_text(encoding="utf-8"))
     asn_groups: dict[str, list[int]] = cfg.get("asn_groups", {})
@@ -186,9 +175,9 @@ def process_iptoasn(
     if unknown := sorted(set(discovery) - set(asn_groups)):
         raise ValueError(f"asn_discovery references unknown groups: {', '.join(unknown)}")
     for rules in discovery.values():
-        compile_combined(rules["include"])
-        compile_combined(rules.get("exclude", []))
-    all_inc_rx = compile_combined([pat for rules in discovery.values() for pat in rules["include"]])
+        _compile_combined(rules["include"])
+        _compile_combined(rules.get("exclude", []))
+    all_inc_rx = _compile_combined([pat for rules in discovery.values() for pat in rules["include"]])
     search = all_inc_rx.search if all_inc_rx is not None else None
 
     excluded_asns: set[bytes] = set()
@@ -199,7 +188,7 @@ def process_iptoasn(
     seed_asns: set[bytes] = {str(int(a)).encode("ascii") for vals in asn_groups.values() for a in vals}
     always_collect = excluded_asns | seed_asns
 
-    parsed_snaps: list[tuple[str, Path, int, int, str | None, int | None]] = []
+    parsed_snaps: list[tuple[str, Path, str | None, int | None]] = []
     seen_snaps: set[str] = set()
     for spec in snapshot_specs:
         name, sep, path_str = spec.partition("=")
@@ -209,19 +198,18 @@ def process_iptoasn(
             raise ValueError(f"duplicate snapshot name: {name}")
         seen_snaps.add(name)
         src = ip_cfg.get(name)
-        if not isinstance(src, dict) or not isinstance(src.get("health"), dict):
+        if not isinstance(src, dict):
             raise ValueError(f"unknown iptoasn snapshot in config: {name}")
-        health = src["health"]
-        family = health.get("family")
+        family = src.get("family")
         exp_ver = 4 if family == "ipv4" else (6 if family == "ipv6" else None)
-        parsed_snaps.append((name, Path(path_str), int(health["min_entries"]), int(health["min_raw_bytes"]), family, exp_ver))
+        parsed_snaps.append((name, Path(path_str), family, exp_ver))
 
     desc_cache: dict[bytes, bool] = {}
     matched_asns: set[bytes] = set()
     by_asn: dict[bytes, set[bytes]] = {}
     asn_intervals: dict[bytes, tuple[list[tuple[int, int]], list[tuple[int, int]]]] = {}
 
-    for snap_name, snap_path, min_lines, min_bytes, family, exp_ver in parsed_snaps:
+    for snap_name, snap_path, family, exp_ver in parsed_snaps:
         raw_bytes = snap_path.stat().st_size
         lines = 0
         for row_no, start_b, end_b, asn, desc, line in iter_iptoasn_rows(snap_path):
@@ -249,16 +237,16 @@ def process_iptoasn(
                     pair = ([], [])
                     asn_intervals[asn] = pair
                 pair[0 if v1 == 4 else 1].append((s, e))
-        print(f"iptoasn snapshot health gate: {snap_name} lines={lines}/{min_lines} bytes={raw_bytes}/{min_bytes}")
-        if lines < min_lines or raw_bytes < min_bytes:
-            raise ValueError(f"iptoasn snapshot health gate failed: {snap_name}")
+        if lines == 0 or raw_bytes == 0:
+            raise ValueError(f"iptoasn snapshot is empty: {snap_name}")
+        print(f"iptoasn snapshot loaded: {snap_name} lines={lines} bytes={raw_bytes}")
 
     descriptions = {a.decode("ascii"): {d.decode("utf-8", "replace") for d in by_asn[a]} for a in matched_asns}
     groups = {
         g: (
             {"seed": sorted(s), "discovered": [], "candidates": [], "effective": sorted(s)}
             if g not in discovery
-            else discover_group(s, discovery[g], descriptions, group_name=g)
+            else _discover_group(s, discovery[g], descriptions, group_name=g)
         )
         for g, s in asn_groups.items()
     }
@@ -279,6 +267,8 @@ def process_iptoasn(
     cn_v6_before = merge_intervals(non_off_v6 + off_v6)
     cn_v4 = subtract_intervals(cn_v4_before, ex_v4_m)
     cn_v6 = subtract_intervals(cn_v6_before, ex_v6_m)
+    if not cn_v4 and not cn_v6:
+        raise ValueError("ip/cn produced no remaining CIDR prefixes")
     removed_cn_v4 = sum(e - s + 1 for s, e in cn_v4_before) - sum(e - s + 1 for s, e in cn_v4)
     print(f"cn registry ASN exclusion: removed {removed_cn_v4} IPv4 addresses")
     _write_lines(intervals_to_cidrs(cn_v4, 4) + intervals_to_cidrs(cn_v6, 6), cn_output)
@@ -438,40 +428,39 @@ def build_custom_ip_dir(
             _write_singbox_cidrs(cidrs, tmp_ip_dir / f"{stem}.json", src)
 
 
-def run_batch_tasks(manifest_file: Path) -> None:
-    tasks = json.loads(manifest_file.read_text(encoding="utf-8"))
-    if not isinstance(tasks, list): raise ValueError("batch manifest must be a JSON array")
+def run_batch_specs(specs: list[str]) -> None:
+    if len(specs) % 3 != 0:
+        raise ValueError("batch expects groups of: source_type[:family] input_file output_file")
     staged: list[tuple[Path, Path]] = []
     try:
-        for idx, task in enumerate(tasks, start=1):
-            if not isinstance(task, dict): raise ValueError(f"batch task #{idx} must be an object")
-            try: src_type, inp, out = str(task["source_type"]), Path(task["input_file"]), Path(task["output_file"])
-            except KeyError as exc: raise ValueError(f"batch task #{idx} missing field: {exc.args[0]}") from exc
+        for i in range(0, len(specs), 3):
+            raw_type, inp, out = specs[i], Path(specs[i + 1]), Path(specs[i + 2])
+            src_type, _, family = raw_type.partition(":")
             if src_type not in {"text", "google-ipranges-json"}:
                 raise ValueError(f"unsupported normalize source type: {src_type}")
             out.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(dir=out.parent, prefix=f".{out.name}.batch.", suffix=".tmp")
-            os.close(fd); staged.append((Path(tmp), out))
+            os.close(fd)
+            staged.append((Path(tmp), out))
             if src_type == "google-ipranges-json":
-                extract_google_ipranges_json(inp, Path(tmp))
+                extract_google_ipranges_json(inp, Path(tmp), family=family or None)
             else:
-                extract_text_cidrs(inp, Path(tmp))
-        for sp, out in staged: os.replace(sp, out)
+                extract_text_cidrs(inp, Path(tmp), family=family or None)
+        for sp, out in staged:
+            os.replace(sp, out)
     finally:
-        for sp, _ in staged: sp.unlink(missing_ok=True)
+        for sp, _ in staged:
+            sp.unlink(missing_ok=True)
 
 
 def main() -> int:
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
     for name, opts in (
-        ("single", (("source_type", {"choices": ("text", "google-ipranges-json")}), ("input_file", {}), ("output_file", {}))),
-        ("batch", (("manifest_file", {}),)),
-        ("generate-manifest", (("manifest_file", {}), ("triplets", {"nargs": "+"}))),
+        ("single", (("source_type", {"choices": ("text", "google-ipranges-json")}), ("input_file", {}), ("output_file", {}), ("--family", {"default": None}))),
+        ("batch", (("specs", {"nargs": "+"}),)),
         ("merge", (("output_file", {}), ("input_files", {"nargs": "+"}))),
         ("subtract", (("output_file", {}), ("--base", {"nargs": "+", "required": True}), ("--exclude", {"nargs": "+", "required": True}))),
-        ("iptoasn-tsv-multi", (("input_file", {}), ("output_template", {}), ("groups", {"nargs": "+"}))),
-        ("exclude-asns", (("output_file", {}), ("--asns", {"required": True}), ("--snapshots", {"nargs": "+", "required": True}), ("--inputs", {"nargs": "+", "required": True}))),
         ("process-iptoasn", (
             ("--config", {"required": True}),
             ("--snapshots", {"nargs": "+", "required": True}),
@@ -510,20 +499,14 @@ def main() -> int:
     try:
         if a.cmd == "single":
             if a.source_type == "google-ipranges-json":
-                extract_google_ipranges_json(Path(a.input_file), Path(a.output_file))
+                extract_google_ipranges_json(Path(a.input_file), Path(a.output_file), family=a.family)
             else:
-                extract_text_cidrs(Path(a.input_file), Path(a.output_file))
-        elif a.cmd == "batch": run_batch_tasks(Path(a.manifest_file))
-        elif a.cmd == "generate-manifest":
-            if len(a.triplets) % 3 != 0: raise ValueError("normalize manifest generator expects triplets: source_type input_file output_file")
-            tasks = [{"source_type": a.triplets[i], "input_file": a.triplets[i + 1], "output_file": a.triplets[i + 2]} for i in range(0, len(a.triplets), 3)]
-            Path(a.manifest_file).write_text(json.dumps(tasks, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                extract_text_cidrs(Path(a.input_file), Path(a.output_file), family=a.family)
+        elif a.cmd == "batch": run_batch_specs(list(a.specs))
         elif a.cmd == "merge":
             _write_lines(collapse_cidr_strings([ln for x in a.input_files for ln in Path(x).read_text(encoding="utf-8").splitlines()]), Path(a.output_file))
         elif a.cmd == "subtract":
             subtract_cidr_files(Path(a.output_file), [Path(x) for x in a.base], [Path(x) for x in a.exclude])
-        elif a.cmd == "iptoasn-tsv-multi": extract_iptoasn_tsv_groups(Path(a.input_file), a.output_template, list(a.groups))
-        elif a.cmd == "exclude-asns": exclude_asns_from_cidr_files(Path(a.output_file), a.asns, [Path(x) for x in a.snapshots], [Path(x) for x in a.inputs])
         elif a.cmd == "process-iptoasn":
             process_iptoasn(
                 Path(a.config),

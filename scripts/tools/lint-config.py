@@ -71,39 +71,21 @@ def _check_source(sec: str, name: str, item: object, rep: Reporter, *, allow_fil
     loc = f"upstreams.{sec}.{name}"
     if not isinstance(item, dict):
         return rep.error(loc, "source entry must be an object")
-    trust, parser = item.get("trust"), item.get("parser")
-    if "kind" in item:
-        rep.error(f"{loc}.kind", "deprecated kind field is not allowed")
+    expected_keys = {"family", "parser", "trust", "url"}
+    if set(item) != expected_keys:
+        rep.error(loc, f"must contain exactly {sorted(expected_keys)}")
+    trust, parser, family = item.get("trust"), item.get("parser"), item.get("family")
     if trust not in {"community", "official", "registry"}:
         rep.error(f"{loc}.trust", f"unsupported trust value {trust!r}")
-    if "url" not in item and "base_url" not in item:
-        rep.error(loc, "must declare url or base_url")
-    for k, v in item.items():
-        if k in {"url", "base_url"} or k.endswith("_url"):
-            if not _is_valid_url(v, allow_file_urls=allow_file_urls):
-                rep.error(f"{loc}.{k}", f"URL must be absolute https: {v}")
-        elif (k.startswith("min_") or k.endswith("_min_bytes")) and not _is_pos_int(v):
-            rep.error(f"{loc}.{k}", f"must be a positive integer, got {v!r}")
+    if not _is_valid_url(item.get("url"), allow_file_urls=allow_file_urls):
+        rep.error(f"{loc}.url", f"URL must be absolute https: {item.get('url')}")
     if parser not in SUPPORTED_PARSERS:
         rep.error(f"{loc}.parser", f"unsupported or missing parser {parser!r}")
-    if "target" in item:
-        rep.error(f"{loc}.target", "unexpected target field")
     if exp := SOURCE_IMPLS[sec].get(name):
         if parser in SUPPORTED_PARSERS and parser != exp:
             rep.error(f"{loc}.parser", f"must equal {exp!r} for source {name!r}, got {parser!r}")
-    health, req_h = item.get("health"), {"requirement", "min_raw_bytes", "min_entries", "family"}
-    if not isinstance(health, dict):
-        rep.error(f"{loc}.health", "must be an object")
-    else:
-        if set(health) != req_h:
-            rep.error(f"{loc}.health", f"must contain exactly {sorted(req_h)}")
-        if health.get("requirement") != "required":
-            rep.error(f"{loc}.health.requirement", "must be required")
-        for hk in ("min_raw_bytes", "min_entries"):
-            if not _is_pos_int(health.get(hk)):
-                rep.error(f"{loc}.health.{hk}", f"must be a positive integer, got {health.get(hk)!r}")
-        if health.get("family") not in {"any", "ipv4", "ipv6", "dual"}:
-            rep.error(f"{loc}.health.family", f"unsupported family {health.get('family')!r}")
+    if family not in {"any", "ipv4", "ipv6", "dual"}:
+        rep.error(f"{loc}.family", f"unsupported family {family!r}")
 
 
 def validate_upstreams(data: dict, rep: Reporter, *, allow_file_urls: bool = False) -> None:
@@ -190,11 +172,8 @@ def dump_upstreams_tsv(path: Path, *, allow_file_urls: bool = False) -> None:
         raise ValueError("upstreams config validation failed")
     for sec in ("domain", "ip"):
         for n, s in cfg[sec].items():
-            for k in ("url", "parser", "trust"):
+            for k in ("url", "parser", "trust", "family"):
                 print(f"{sec}.{n}.{k}\t{s[k]}")
-            h = s["health"]
-            for k in ("min_entries", "min_raw_bytes"):
-                print(f"{sec}.{n}.{k}\t{h[k]}")
     for g, asns in cfg.get("asn_groups", {}).items():
         print(f"asn.{g}\t" + " ".join(map(str, asns)))
     print("cn.exclude_registry_asns\t" + ",".join(map(str, cfg.get("cn_exclude_registry_asns", []))))

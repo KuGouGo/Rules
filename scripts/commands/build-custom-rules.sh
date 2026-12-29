@@ -46,27 +46,10 @@ if [ -f "$CUSTOM_NAMES_FILE" ]; then
   PREVIOUS_CUSTOM_NAMES="$(python3 "$ROOT/scripts/tools/lint-custom-rules.py" --read-custom-lists "$CUSTOM_NAMES_FILE")"
 fi
 
-UPSTREAM_DOMAIN_NAMES=""
-if [ -f "$ARTIFACT_ROOT/domain/rule-manifest.json" ]; then
-  UPSTREAM_DOMAIN_NAMES="$(python3 "$ROOT/scripts/tools/lint-custom-rules.py" --manifest-names "$ARTIFACT_ROOT/domain/rule-manifest.json")"
-fi
-
-UPSTREAM_IP_NAMES="$(python3 "$ROOT/scripts/tools/lint-config.py" --dump-ip-artifacts | tr ' ' '\n')"
-
-is_upstream_output() {
-  local base="$1" sec="$2"
-  if [ "$sec" = "domain" ]; then
-    [ -n "$UPSTREAM_DOMAIN_NAMES" ] && grep -Fxq "$base" <<< "$UPSTREAM_DOMAIN_NAMES"
-  else
-    [ -n "$UPSTREAM_IP_NAMES" ] && grep -Fxq "$base" <<< "$UPSTREAM_IP_NAMES"
-  fi
-}
-
 assert_no_name_conflict() {
   local base="$1" sec="$2" p
   local -a conflicts=()
   if grep -Fxq "$sec/$base" <<< "$PREVIOUS_CUSTOM_NAMES"; then return 0; fi
-  if grep -Fxq "$base" <<< "$PREVIOUS_CUSTOM_NAMES" && ! is_upstream_output "$base" "$sec"; then return 0; fi
   for p in "$sec/surge/$base.list" "$sec/quanx/$base.list" "$sec/egern/$base.yaml" "$sec/sing-box/$base.srs" "$sec/mihomo/$base.mrs"; do
     if [ -e "$ARTIFACT_ROOT/$p" ]; then conflicts+=("$p"); fi
   done
@@ -142,24 +125,13 @@ _commit_one() {
 }
 
 while IFS= read -r entry; do
-  if [ -z "$entry" ]; then continue; fi
-  if [[ "$entry" == */* ]]; then
-    sec="${entry%%/*}"; base="${entry#*/}"
-    if [ -n "${CURRENT_NAMES[$sec/$base]:-}" ]; then continue; fi
-    for rel in "$sec/surge/$base.list" "$sec/quanx/$base.list" "$sec/egern/$base.yaml" "$sec/sing-box/$base.srs" "$sec/mihomo/$base.mrs"; do
-      rm -f "$ARTIFACT_ROOT/$rel"
-    done
-    rm -f "$CANONICAL_STAGE_ROOT/$sec/$base.list"
-  else
-    base="$entry"
-    for sec in domain ip; do
-      if [ -n "${CURRENT_NAMES[$sec/$base]:-}" ] || is_upstream_output "$base" "$sec"; then continue; fi
-      for rel in "$sec/surge/$base.list" "$sec/quanx/$base.list" "$sec/egern/$base.yaml" "$sec/sing-box/$base.srs" "$sec/mihomo/$base.mrs"; do
-        rm -f "$ARTIFACT_ROOT/$rel"
-      done
-      rm -f "$CANONICAL_STAGE_ROOT/$sec/$base.list"
-    done
-  fi
+  if [ -z "$entry" ] || [[ "$entry" != */* ]]; then continue; fi
+  sec="${entry%%/*}"; base="${entry#*/}"
+  if [ -n "${CURRENT_NAMES[$sec/$base]:-}" ]; then continue; fi
+  for rel in "$sec/surge/$base.list" "$sec/quanx/$base.list" "$sec/egern/$base.yaml" "$sec/sing-box/$base.srs" "$sec/mihomo/$base.mrs"; do
+    rm -f "$ARTIFACT_ROOT/$rel"
+  done
+  rm -f "$CANONICAL_STAGE_ROOT/$sec/$base.list"
 done <<< "$PREVIOUS_CUSTOM_NAMES"
 
 for spec in "domain:$DOMAIN_RULE_FILES" "ip:$IP_RULE_FILES"; do

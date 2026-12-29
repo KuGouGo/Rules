@@ -26,21 +26,6 @@ def count_entries(path: Path) -> int | None:
     return count_entries_text(path.read_text(encoding="utf-8"), path.suffix)
 
 
-def count_ip_entries(path: Path) -> tuple[int, int]:
-    v4 = 0
-    v6 = 0
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        kind = line.split(",", 1)[0].strip()
-        if kind == "IP-CIDR":
-            v4 += 1
-        elif kind in {"IP-CIDR6", "IP6-CIDR"}:
-            v6 += 1
-    return v4, v6
-
-
 def check_mrs_magic(paths: list[Path]) -> list[str]:
     errors: list[str] = []
     for path in paths:
@@ -89,9 +74,6 @@ def main() -> int:
     sp_count = sub.add_parser("count")
     sp_count.add_argument("file", type=Path)
 
-    sp_ip = sub.add_parser("ip-counts")
-    sp_ip.add_argument("file", type=Path)
-
     sp_mrs = sub.add_parser("check-mrs")
     sp_mrs.add_argument("dirs", type=Path, nargs="+")
 
@@ -111,10 +93,6 @@ def main() -> int:
             print(f"unsupported file format for entry counting: {args.file}", file=sys.stderr)
             return 1
         print(n)
-        return 0
-    if args.cmd == "ip-counts":
-        v4, v6 = count_ip_entries(args.file)
-        print(f"{v4} {v6}")
         return 0
     if args.cmd == "check-mrs":
         files: list[Path] = []

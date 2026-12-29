@@ -5,6 +5,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from artifact_stats import count_entries
 from domain_rules import capability_supports_domain_rule, parse_classical_domain_file, render_mihomo_domain_entry
 from platform_capabilities import load_platform_capabilities
 
@@ -13,17 +14,13 @@ LICENSE_MARKER = "<!-- license-footer -->"
 LICENSE_FRAGMENT = "_license.md"
 
 
-def _line_count(path: Path, yaml: bool = False) -> int:
-    lines = path.read_text(encoding="utf-8").splitlines()
-    return sum(1 for ln in lines if (ln.lstrip().startswith("- ") if yaml else (ln.strip() and not ln.lstrip().startswith("#"))))
-
-
 def collect_rows(platform: str, artifact_root: Path) -> list[tuple[str, int]]:
     rows: list[tuple[str, int]] = []
     if platform in {"surge", "quanx", "egern"}:
-        ext, is_yaml = ("yaml", True) if platform == "egern" else ("list", False)
+        ext = "yaml" if platform == "egern" else "list"
         for sec in ("domain", "ip"):
-            for p in sorted((artifact_root / sec / platform).glob(f"*.{ext}")): rows.append((f"{sec}/{p.name}", _line_count(p, is_yaml)))
+            for p in sorted((artifact_root / sec / platform).glob(f"*.{ext}")):
+                rows.append((f"{sec}/{p.name}", count_entries(p) or 0))
     elif platform in {"sing-box", "mihomo"}:
         cap, ext = load_platform_capabilities().platform(platform).domain, ("srs" if platform == "sing-box" else "mrs")
         for sec in ("domain", "ip"):
@@ -31,7 +28,7 @@ def collect_rows(platform: str, artifact_root: Path) -> list[tuple[str, int]]:
             if not canon_dir.is_dir(): continue
             for p in sorted(canon_dir.glob("*.list")):
                 if not (art_dir / f"{p.stem}.{ext}").exists(): continue
-                if sec == "ip": count = _line_count(p)
+                if sec == "ip": count = count_entries(p) or 0
                 else:
                     rules, errs = parse_classical_domain_file(p, allow_single_label_suffix=True)
                     if errs: raise ValueError("\n".join(errs))

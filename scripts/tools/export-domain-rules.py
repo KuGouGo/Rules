@@ -82,26 +82,6 @@ def _collect_rules_and_attrs(rules: list[DlcRule]) -> tuple[list[DlcRule], dict[
 def _regional_suffix(name: str) -> str | None:
     return "cn" if name == "cn" else next((s for s in REGIONAL_ATTRS if name.endswith(f"-{s}")), None)
 
-def _regional_base(name: str) -> str | None:
-    s = _regional_suffix(name)
-    return None if (not s or name == s) else name[: -(len(s) + 1)]
-
-def _classify_name(name: str) -> dict[str, str]:
-    if name.count("@") == 1:
-        base, _, attr = name.partition("@")
-        if base and attr:
-            bs = _regional_suffix(base)
-            info = {"kind": "attr", "base": base, "attr": attr, "base_kind": "regional" if bs else "base"}
-            if bs:
-                info["base_region_suffix"] = bs
-                if bb := _regional_base(base): info["base_region_base"] = bb
-            return info
-    if rs := _regional_suffix(name):
-        info = {"kind": "regional", "region_suffix": rs}
-        if rb := _regional_base(name): info["region_base"] = rb
-        return info
-    return {"kind": "base"}
-
 def _parse_classical(input_file: Path) -> list[DlcRule]:
     parsed, errors = parse_classical_domain_file(input_file, require_canonical=True, allow_single_label_suffix=True)
     if errors: raise ValueError("\n".join(errors))
@@ -197,6 +177,8 @@ def _index_rules(rules: list[DlcRule]) -> tuple[set[tuple[str, str]], set[str]]:
 def export_lists(data_dir: Path, output_dir: Path, publish_policy: Path | None = None) -> None:
     if not data_dir.is_dir(): raise ValueError(f"DLC data input must be a directory: {data_dir}")
     direct, includes, affiliated = load_dlc_tree(data_dir)
+    if not direct:
+        raise ValueError(f"DLC data directory is empty: {data_dir}")
     if missing := sorted({i.target for incs in includes.values() for i in incs} - set(direct) - set(affiliated)):
         raise ValueError("missing included DLC rule sets: " + ", ".join(missing))
     cache: dict[str, list[DlcRule]] = {}
@@ -260,6 +242,15 @@ def export_lists(data_dir: Path, output_dir: Path, publish_policy: Path | None =
                 if attr in REGIONAL_ATTRS and _regional_suffix(name) != attr:
                     if attr == "cn": arules = [r for r in arules if not _is_covered(r.kind, r.value, cn_exact, cn_sfx)]
                     write_set(f"{pub_name}@{attr}", arules)
+    if policy is not None:
+        proxy_pub = renames.get(GEO_NOT_CN, GEO_NOT_CN)
+        for req_out in ("cn", proxy_pub, f"{proxy_pub}@cn"):
+            if not (output_dir / f"{req_out}.list").is_file():
+                raise ValueError(f"required domain rule set produced no output: {req_out}")
+        for cat in sorted(PER_CATEGORY_CN_DERIVATIVES):
+            out_base = renames.get(cat, cat)
+            if (output_dir / f"{out_base}.list").is_file() and not (output_dir / f"{out_base}@cn.list").is_file():
+                raise ValueError(f"{out_base}@cn derivative is missing for published category {out_base}")
     _print_batch_skips(skip_totals, skip_affected)
 
 def _reset_dirs(*dirs: Path) -> None:
@@ -268,28 +259,6 @@ def _reset_dirs(*dirs: Path) -> None:
             if d.exists(): shutil.rmtree(d)
         except OSError as exc: raise SystemExit(f"failed to reset output directory {d}: {exc}") from exc
         d.mkdir(parents=True, exist_ok=True)
-
-def write_domain_rule_manifest(rule_dir: Path, output_file: Path) -> None:
-    files = sorted(rule_dir.glob("*.list"), key=lambda p: p.name)
-    pairs: dict[str, set[str]] = {}
-    for f in files:
-        if (rs := _regional_suffix(f.stem)) and (rb := _regional_base(f.stem)): pairs.setdefault(rb, set()).add(rs)
-    rp = {b: sorted(s) for b, s in sorted(pairs.items())}
-    lists: list[dict[str, object]] = []
-    by_kind: dict[str, int] = {}
-    by_attr: dict[str, int] = {}
-    by_rs: dict[str, int] = {}
-    for f in files:
-        c = _classify_name(f.stem)
-        e: dict[str, object] = {"name": f.stem, "file": f.name, "rules": len(_parse_classical(f)), **c}
-        if "region_base" in c: e["region_siblings"] = rp.get(c["region_base"], [])
-        if "base_region_base" in c: e["base_region_siblings"] = rp.get(c["base_region_base"], [])
-        lists.append(e)
-        by_kind[c["kind"]] = by_kind.get(c["kind"], 0) + 1
-        if "attr" in c: by_attr[c["attr"]] = by_attr.get(c["attr"], 0) + 1
-        if "region_suffix" in c: by_rs[c["region_suffix"]] = by_rs.get(c["region_suffix"], 0) + 1
-    output_file.parent.mkdir(parents=True, exist_ok=True)
-    output_file.write_text(json.dumps({"total": len(lists), "by_kind": dict(sorted(by_kind.items())), "by_attr": dict(sorted(by_attr.items())), "by_region_suffix": dict(sorted(by_rs.items())), "region_pairs": rp, "lists": lists}, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 def export_custom_dir(
     source_dir: Path,
@@ -333,7 +302,7 @@ def main() -> int:
         ("surge-list", ("input_file", "output_file")), ("quanx-list", ("input_file", "output_file", "policy_tag")),
         ("egern-yaml", ("input_file", "output_file")), ("mihomo-text", ("input_file", "output_file")),
         ("singbox-json", ("input_file", "output_file")), ("text-platform-dirs", ("rule_dir", "surge_dir", "quanx_dir", "egern_dir")),
-        ("binary-input-dir", ("rule_dir", "output_dir")), ("domain-rule-manifest", ("rule_dir", "output_file")),
+        ("binary-input-dir", ("rule_dir", "output_dir")),
     ):
         sp = sub.add_parser(name)
         for arg in spec: sp.add_argument(arg)
@@ -374,7 +343,6 @@ def main() -> int:
                 _write_lines(_mihomo_lines(f, rules, print_summary=False), out_dir / f"{f.stem}.mihomo.txt")
         elif a.cmd == "custom-dir":
             export_custom_dir(Path(a.source_dir), Path(a.canonical_dir), Path(a.stage_domain_dir), Path(a.tmp_domain_dir), binary_inputs=a.binary_inputs)
-        else: write_domain_rule_manifest(Path(a.rule_dir), Path(a.output_file))
         return 0
     except Exception as exc:
         print(str(exc), file=sys.stderr); return 1

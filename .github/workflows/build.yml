@@ -33,11 +33,6 @@ on:
         required: false
         type: boolean
         default: false
-      allow_regression:
-        description: 'Allow artifact count regressions or removed files during publish'
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -140,7 +135,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ARTIFACT_SOURCE_SHA: ${{ needs.validate.outputs.sha }}
-          RULES_ALLOW_REGRESSION: ${{ inputs.allow_regression && '1' || '0' }}
         run: ./scripts/commands/publish-branches.sh
 
   report:

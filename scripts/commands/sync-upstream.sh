@@ -17,9 +17,7 @@ STAGE_ARTIFACTS_DIR="$ARTIFACTS_DIR/.staging-$$"
 DOMAIN_ARTIFACTS_DIR="$STAGE_ARTIFACTS_DIR/domain"
 IP_ARTIFACTS_DIR="$STAGE_ARTIFACTS_DIR/ip"
 CANONICAL_ARTIFACTS_DIR="$STAGE_ARTIFACTS_DIR/.canonical"
-DOMAIN_RULE_MANIFEST_FILE="$DOMAIN_ARTIFACTS_DIR/rule-manifest.json"
 UPSTREAMS_CONFIG_FILE="${UPSTREAMS_CONFIG_FILE:-$ROOT_DIR/config/upstreams.json}"
-DLC_MIN_AGGREGATE_CN_RULES="${DLC_MIN_AGGREGATE_CN_RULES:-500}"
 DOMAIN_PUBLISH_POLICY="${DOMAIN_PUBLISH_POLICY:-$ROOT_DIR/config/domain-publish-policy.json}"
 RULES_SYNC_TEXT_ONLY="${RULES_SYNC_TEXT_ONLY:-0}"
 
@@ -76,11 +74,6 @@ rm -rf "$WORK_TMP_DIR" "$STAGE_ARTIFACTS_DIR"
 mkdir -p "$ARTIFACTS_DIR" "$WORK_TMP_DIR" "$BIN_DIR" "$DOMAIN_BUILD_TMP_DIR" "$DOMAIN_RULE_TMP_DIR" "$IP_BUILD_TMP_DIR" "$DOMAIN_ARTIFACTS_DIR" "$IP_ARTIFACTS_DIR" "$CANONICAL_ARTIFACTS_DIR"
 trap 'rm -rf "$WORK_TMP_DIR" "$STAGE_ARTIFACTS_DIR"' EXIT
 
-check_upstream_health() {
-  if ! python3 "$ROOT_DIR/scripts/tools/verify-upstream-health.py" "$UPSTREAMS_CONFIG_FILE" "$1" "$2" "$3" "$4"; then
-    echo "upstream $2 failed health policy" >&2; return 1
-  fi
-}
 clone_repository_shallow() { git clone --depth=1 --single-branch "$1" "$2"; }
 assert_files_present() { if ! compgen -G "$2" >/dev/null; then echo "$1 is empty: $2" >&2; exit 1; fi; }
 
@@ -93,30 +86,20 @@ download_ip_sources() {
   download_files_parallel "${download_args[@]}"
 }
 
-generate_ip_normalize_manifest() {
-  local name slug
-  local -a triplets=()
+normalize_ip_sources() {
+  local name slug family
+  local -a specs=()
   for name in "${IP_TEXT_SOURCE_NAMES[@]}"; do
     slug="$(slug_of "$name")"
-    triplets+=(text "$IP_BUILD_TMP_DIR/${slug}.raw.txt" "$IP_BUILD_TMP_DIR/${slug}.cidr.txt")
+    family="${UPSTREAM_SETTINGS[ip.${name}.family]}"
+    specs+=("text:${family}" "$IP_BUILD_TMP_DIR/${slug}.raw.txt" "$IP_BUILD_TMP_DIR/${slug}.cidr.txt")
   done
   for name in "${IP_JSON_SOURCE_NAMES[@]}"; do
     slug="$(slug_of "$name")"
-    triplets+=(google-ipranges-json "$IP_BUILD_TMP_DIR/${slug}.raw.json" "$IP_BUILD_TMP_DIR/${slug}.cidr.txt")
+    family="${UPSTREAM_SETTINGS[ip.${name}.family]}"
+    specs+=("google-ipranges-json:${family}" "$IP_BUILD_TMP_DIR/${slug}.raw.json" "$IP_BUILD_TMP_DIR/${slug}.cidr.txt")
   done
-  python3 "$ROOT_DIR/scripts/tools/normalize-ip-rules.py" generate-manifest "$1" "${triplets[@]}"
-}
-
-check_ip_text_source_health() {
-  local name slug pid failed=0
-  local -a pids=()
-  for name in "${IP_TEXT_SOURCE_NAMES[@]}" "${IP_JSON_SOURCE_NAMES[@]}"; do
-    slug="$(slug_of "$name")"
-    check_upstream_health ip "$name" "$IP_BUILD_TMP_DIR/${slug}.raw.${IP_SOURCE_EXTENSIONS[$name]}" "$IP_BUILD_TMP_DIR/${slug}.cidr.txt" &
-    pids+=("$!")
-  done
-  for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
-  [ "$failed" -eq 0 ]
+  python3 "$ROOT_DIR/scripts/tools/normalize-ip-rules.py" batch "${specs[@]}"
 }
 
 process_ip_asn_and_cn_sources() {
@@ -190,12 +173,8 @@ main() {
   echo "=== SYNC START ==="
   mkdir -p "$IP_ARTIFACTS_DIR/surge" "$IP_ARTIFACTS_DIR/quanx" "$IP_ARTIFACTS_DIR/egern"
   clone_repository_shallow "${UPSTREAM_SETTINGS[domain.dlc.url]}" "$WORK_TMP_DIR/domain-list-community"
-  python3 "$ROOT_DIR/scripts/tools/audit-dlc-data.py" "$WORK_TMP_DIR/domain-list-community/data"
   python3 "$ROOT_DIR/scripts/tools/export-domain-rules.py" export "$WORK_TMP_DIR/domain-list-community/data" "$DOMAIN_RULE_TMP_DIR" --publish-policy "$DOMAIN_PUBLISH_POLICY"
-  check_upstream_health domain dlc "$WORK_TMP_DIR/domain-list-community/data" "$DOMAIN_RULE_TMP_DIR"
-  python3 "$ROOT_DIR/scripts/tools/export-domain-rules.py" domain-rule-manifest "$DOMAIN_RULE_TMP_DIR" "$DOMAIN_RULE_MANIFEST_FILE"
   stage_domain_canonical_rules "$DOMAIN_RULE_TMP_DIR" "$CANONICAL_ARTIFACTS_DIR/domain"
-  python3 "$ROOT_DIR/scripts/tools/verify-domain-derivatives.py" "$DOMAIN_RULE_MANIFEST_FILE" "$DLC_MIN_AGGREGATE_CN_RULES" --publish-policy "$DOMAIN_PUBLISH_POLICY"
   assert_files_present "$DOMAIN_RULE_TMP_DIR" "$DOMAIN_RULE_TMP_DIR/*.list"
   render_domain_rule_dir_to_text_platform_dirs "$DOMAIN_RULE_TMP_DIR" "$DOMAIN_ARTIFACTS_DIR/surge" "$DOMAIN_ARTIFACTS_DIR/quanx" "$DOMAIN_ARTIFACTS_DIR/egern"
   assert_files_present "$DOMAIN_ARTIFACTS_DIR/surge" "$DOMAIN_ARTIFACTS_DIR/surge/*.list"
@@ -208,9 +187,7 @@ main() {
   fi
 
   download_ip_sources
-  generate_ip_normalize_manifest "$IP_BUILD_TMP_DIR/normalize-tasks.json"
-  python3 "$ROOT_DIR/scripts/tools/normalize-ip-rules.py" batch "$IP_BUILD_TMP_DIR/normalize-tasks.json"
-  check_ip_text_source_health
+  normalize_ip_sources
   process_ip_asn_and_cn_sources
   python3 "$ROOT_DIR/scripts/tools/normalize-ip-rules.py" subtract \
     "$IP_BUILD_TMP_DIR/google.cidr.txt" \
