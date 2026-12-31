@@ -1,0 +1,8 @@
+domain_set:
+  - 'copilot-proxy.githubusercontent.com'
+  - 'copilot-workspace.githubnext.com'
+  - 'production-copilot-host-westus.webpubsub.azure.com'
+  - 'copilotprodattachments.blob.core.windows.net'
+
+domain_suffix_set:
+  - 'githubcopilot.com'

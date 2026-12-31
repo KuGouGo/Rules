@@ -1,0 +1,15 @@
+domain_set:
+  - 'amp-api-edge.media.apple.com'
+
+domain_suffix_set:
+  - 'applemusic.berlin'
+  - 'applemusic.co'
+  - 'applemusic.com'
+  - 'applemusic.com.au'
+  - 'applemusic.hamburg'
+  - 'applemusic.wang'
+  - 'applemusicconnect.com'
+  - 'applemusicfestival.com'
+  - 'musickit.net'
+  - 'wwwapplemusic.com'
+  - 'music.apple.com'
